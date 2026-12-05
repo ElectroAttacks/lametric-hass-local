@@ -6,7 +6,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity import Entity
 
 from custom_components.lametric_hass_local.scene import (
@@ -302,6 +302,70 @@ def test_activate_action_raises_if_widget_is_missing(
         asyncio.run(activate_action(action_id="start"))
 
 
+def test_push_content_service_pushes_message_as_simple_frame(
+    coordinator: MagicMock, mock_hass: MagicMock
+) -> None:
+    """push_content with a message should push a SimpleFrame."""
+    coordinator.device.push_widget_content = AsyncMock()
+    entity = _make_scene(coordinator)
+    entity.hass = mock_hass
+    push_content = cast(Any, entity)._async_push_content
+
+    asyncio.run(push_content(access_token="app-token", message="Hello", icon="i1234"))
+
+    coordinator.device.push_widget_content.assert_awaited_once()
+    _args, kwargs = coordinator.device.push_widget_content.call_args
+    assert kwargs["app_id"] == "com.lametric.clock"
+    assert kwargs["widget_id"] == "widget1"
+    assert kwargs["access_token"] == "app-token"
+    assert len(kwargs["frames"]) == 1
+    assert kwargs["frames"][0].text == "Hello"
+    assert kwargs["frames"][0].icon == "i1234"
+
+
+def test_push_content_service_pushes_data_as_spike_chart_frame(
+    coordinator: MagicMock, mock_hass: MagicMock
+) -> None:
+    """push_content with data should push a SpikeChartFrame, ignoring message."""
+    coordinator.device.push_widget_content = AsyncMock()
+    entity = _make_scene(coordinator)
+    entity.hass = mock_hass
+    push_content = cast(Any, entity)._async_push_content
+
+    asyncio.run(
+        push_content(access_token="app-token", message="ignored", data=[1, 2, 3])
+    )
+
+    _args, kwargs = coordinator.device.push_widget_content.call_args
+    assert len(kwargs["frames"]) == 1
+    assert kwargs["frames"][0].chart_data == [1, 2, 3]
+
+
+def test_push_content_raises_without_message_or_data(
+    coordinator: MagicMock, mock_hass: MagicMock
+) -> None:
+    """push_content should require either message or data to be set."""
+    entity = _make_scene(coordinator)
+    entity.hass = mock_hass
+    push_content = cast(Any, entity)._async_push_content
+
+    with pytest.raises(ServiceValidationError, match="message.*data"):
+        asyncio.run(push_content(access_token="app-token"))
+
+
+def test_push_content_raises_if_widget_is_missing(
+    coordinator: MagicMock, mock_hass: MagicMock
+) -> None:
+    """push_content should fail cleanly for stale scene entities."""
+    entity = _make_scene(coordinator)
+    entity.hass = mock_hass
+    coordinator.apps.clear()
+    push_content = cast(Any, entity)._async_push_content
+
+    with pytest.raises(HomeAssistantError, match="no longer available"):
+        asyncio.run(push_content(access_token="app-token", message="Hello"))
+
+
 def test_setup_entry_creates_one_entity_per_widget(coordinator: MagicMock) -> None:
     """async_setup_entry should create one scene entity per app widget."""
     widget = MagicMock()
@@ -316,7 +380,7 @@ def test_setup_entry_creates_one_entity_per_widget(coordinator: MagicMock) -> No
 
     assert len(collected) == 2
     assert collected[0].unique_id != collected[1].unique_id
-    platform.async_register_entity_service.assert_called_once()
+    assert platform.async_register_entity_service.call_count == 2
 
 
 def test_setup_entry_adds_new_entities_on_coordinator_update(

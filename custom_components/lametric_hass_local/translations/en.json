@@ -92,6 +92,28 @@
             },
             "name": "Activate action"
         },
+        "push_content": {
+            "name": "Push content",
+            "description": "Push new content to a custom Local Push indicator widget (LaMetric Private API v1).",
+            "fields": {
+                "access_token": {
+                    "name": "Access token",
+                    "description": "Per-app access token from the app details page on the LaMetric Developer Portal."
+                },
+                "message": {
+                    "name": "Message",
+                    "description": "Text to display as a simple frame. Mutually exclusive with data."
+                },
+                "icon": {
+                    "name": "Icon",
+                    "description": "LaMetric icon ID (e.g. i1234) or a short icon name shown alongside the message."
+                },
+                "data": {
+                    "name": "Chart data",
+                    "description": "List of integer values to render as a spike chart. Mutually exclusive with message."
+                }
+            }
+        },
         "send_stream_data": {
             "description": "Push a frame of RGB pixel data to an active streaming session.",
             "fields": {

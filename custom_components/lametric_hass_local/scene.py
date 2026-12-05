@@ -8,12 +8,14 @@ from typing import Any
 import probatio as vol
 from homeassistant.components.scene import Scene as SceneEntity
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
     async_get_current_platform,
 )
+from lametric import SimpleFrame, SpikeChartFrame
 from lametric.device_apps import App, Widget
 
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
@@ -24,7 +26,13 @@ ATTR_ACTION_ID = "action_id"  # Action to trigger on the widget
 ATTR_ACTION_PARAMETERS = "action_parameters"  # Optional action parameters
 ATTR_ACTION_VISIBLE = "visible"  # Bring widget to foreground on activation
 
+ATTR_ACCESS_TOKEN = "access_token"  # Per-app token from the LaMetric Developer Portal
+ATTR_MESSAGE = "message"  # Text to push as a simple frame
+ATTR_ICON = "icon"  # Optional icon for the simple frame
+ATTR_CHART_DATA = "data"  # Values to push as a spike chart frame
+
 SERVICE_ACTIVATE_ACTION = "activate_action"
+SERVICE_PUSH_CONTENT = "push_content"
 
 
 def _scene_unique_id(serial_number: str, app_id: str, widget_id: str) -> str:
@@ -89,6 +97,17 @@ async def async_setup_entry(
             vol.Optional(ATTR_ACTION_VISIBLE, default=True): bool,
         },
         "_async_activate_action",
+    )
+
+    platform.async_register_entity_service(
+        SERVICE_PUSH_CONTENT,
+        {
+            vol.Required(ATTR_ACCESS_TOKEN): str,
+            vol.Optional(ATTR_MESSAGE): str,
+            vol.Optional(ATTR_ICON): str,
+            vol.Optional(ATTR_CHART_DATA): vol.All(cv.ensure_list, [vol.Coerce(int)]),
+        },
+        "_async_push_content",
     )
 
 
@@ -221,3 +240,38 @@ class LaMetricSceneEntity(LaMetricEntity, SceneEntity):
             visible=visible,
         )
         await self.coordinator.async_request_refresh()
+
+    @lametric_api_exception_handler
+    async def _async_push_content(
+        self,
+        access_token: str,
+        message: str | None = None,
+        icon: str | None = None,
+        data: list[int] | None = None,
+    ) -> None:
+        """Push new content to this widget via the LaMetric Private API v1.
+
+        Only works for custom "Local Push" indicator apps you created at
+        developer.lametric.com - built-in LaMetric apps and "Poll" apps do
+        not accept pushed content. ``access_token`` is the per-app token
+        shown on that app's details page, not the device API key.
+        """
+        app, _widget = self._require_widget()
+
+        if data is not None:
+            frames: list[SimpleFrame | SpikeChartFrame] = [
+                SpikeChartFrame(chart_data=data)
+            ]
+        elif message is not None:
+            frames = [SimpleFrame(icon=icon, text=message)]
+        else:
+            raise ServiceValidationError(
+                "push_content requires either 'message' or 'data' to be set."
+            )
+
+        await self.coordinator.device.push_widget_content(
+            app_id=app.id,
+            widget_id=self._widget_id,
+            access_token=access_token,
+            frames=frames,
+        )

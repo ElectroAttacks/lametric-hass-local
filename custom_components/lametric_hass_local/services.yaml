@@ -20,6 +20,31 @@ activate_action:
       selector:
         boolean:
 
+push_content:
+  target:
+    entity:
+      integration: lametric_hass_local
+      domain: scene
+  fields:
+    access_token:
+      required: true
+      selector:
+        text:
+          type: password
+    message:
+      required: false
+      selector:
+        text:
+    icon:
+      required: false
+      selector:
+        text:
+    data:
+      required: false
+      example: "[1,2,3,4,5,4,3,2,1]"
+      selector:
+        object:
+
 show_chart:
   fields:
     device_id: &device_id

@@ -30,6 +30,7 @@
                 <li><a href="services.html#show-chart">show_chart</a></li>
                 <li><a href="services.html#set-screensaver">set_screensaver</a></li>
                 <li><a href="services.html#activate-action">activate_action</a></li>
+                <li><a href="services.html#push-content">push_content</a></li>
             </ul>
 
             <div class="section-label section-label-link"><a href="streaming.html">Streaming (SKY)</a></div>
@@ -741,6 +742,104 @@ data:
                 <p>Full API reference:
                     <a href="https://lametric-documentation.readthedocs.io/en/latest/reference-docs/device-apps.html"
                         target="_blank" rel="noopener">Apps API</a>.
+                </p>
+            </section>
+
+            <!-- push_content -->
+            <section id="push-content">
+                <h2>push_content</h2>
+
+                <div class="api-ref">
+                    <span class="api-method post">POST</span>
+                    <span class="api-path">/api/v1/dev/widget/update/:package/:widget_id</span>
+                    <span class="api-version">Private API v1</span>
+                </div>
+
+                <p>Pushes new frame content to a custom <strong>"Local Push" indicator app</strong> widget you
+                    created at the
+                    <a href="https://developer.lametric.com" target="_blank" rel="noopener">LaMetric Developer
+                        Portal</a>. This targets the same <strong>scene entity</strong> used by
+                    <code>activate_action</code>.
+                </p>
+
+                <div class="note">
+                    <strong>Undocumented endpoint</strong>
+                    Unlike every other service on this page, <code>push_content</code> uses LaMetric's
+                    undocumented <em>Private API v1</em> instead of the official Device API v2. It is
+                    authenticated per-app with the <code>X-Access-Token</code> shown on the app's details page,
+                    not the device API key. It only works for custom apps whose "Communication type" is set to
+                    <strong>Local Push</strong> — built-in LaMetric apps and "Poll" apps will reject the request.
+                </div>
+
+                <h3>Fields</h3>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Field</th>
+                            <th>Required</th>
+                            <th>Default</th>
+                            <th>Type</th>
+                            <th>Description</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>access_token</code></td>
+                            <td>yes</td>
+                            <td>&#8212;</td>
+                            <td>string</td>
+                            <td>Per-app access token shown on the app's details page in the LaMetric Developer
+                                Portal (Published V1 tab).</td>
+                        </tr>
+                        <tr>
+                            <td><code>message</code></td>
+                            <td>no<sup>*</sup></td>
+                            <td>&#8212;</td>
+                            <td>string</td>
+                            <td>Text pushed as a simple frame. Mutually exclusive with <code>data</code>.</td>
+                        </tr>
+                        <tr>
+                            <td><code>icon</code></td>
+                            <td>no</td>
+                            <td>&#8212;</td>
+                            <td>string</td>
+                            <td>LaMetric icon ID (e.g. <code>i1234</code>) shown alongside <code>message</code>.
+                            </td>
+                        </tr>
+                        <tr>
+                            <td><code>data</code></td>
+                            <td>no<sup>*</sup></td>
+                            <td>&#8212;</td>
+                            <td>list of integers</td>
+                            <td>Values pushed as a spike chart frame. Mutually exclusive with
+                                <code>message</code>.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p><sup>*</sup> Exactly one of <code>message</code> or <code>data</code> must be provided.</p>
+
+                <h3>Example: push a text value</h3>
+                <pre><code>service: lametric_hass_local.push_content
+target:
+  entity_id: scene.lametric_my_custom_app
+data:
+  access_token: "app-specific-access-token"
+  message: "42"
+  icon: "i3219"</code></pre>
+
+                <h3>Example: push a spike chart</h3>
+                <pre><code>service: lametric_hass_local.push_content
+target:
+  entity_id: scene.lametric_my_custom_app
+data:
+  access_token: "app-specific-access-token"
+  data: [1, 2, 3, 4, 5, 4, 3, 2, 1]</code></pre>
+
+                <p>Local push tutorial:
+                    <a
+                        href="https://lametric-documentation.readthedocs.io/en/latest/guides/first-steps/first-lametric-indicator-app.html"
+                        target="_blank" rel="noopener">First Indicator App</a>.
                 </p>
             </section>
         </main>

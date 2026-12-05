@@ -92,6 +92,28 @@
             },
             "name": "Aktion ausl\u00f6sen"
         },
+        "push_content": {
+            "name": "Inhalt pushen",
+            "description": "Neuen Inhalt an ein benutzerdefiniertes Local-Push-Indicator-Widget senden (LaMetric Private API v1).",
+            "fields": {
+                "access_token": {
+                    "name": "Zugriffstoken",
+                    "description": "App-spezifisches Zugriffstoken von der App-Detailseite im LaMetric Developer Portal."
+                },
+                "message": {
+                    "name": "Nachricht",
+                    "description": "Text, der als einfacher Frame angezeigt wird. Schlie\u00dft sich mit data gegenseitig aus."
+                },
+                "icon": {
+                    "name": "Symbol",
+                    "description": "LaMetric-Symbol-ID (z. B. i1234) oder ein kurzer Symbolname neben der Nachricht."
+                },
+                "data": {
+                    "name": "Diagrammdaten",
+                    "description": "Liste von Ganzzahlen, die als Spike-Chart gerendert werden. Schlie\u00dft sich mit message gegenseitig aus."
+                }
+            }
+        },
         "send_stream_data": {
             "description": "Sendet einen RGB-Pixel-Datenframe an eine aktive Streaming-Sitzung.",
             "fields": {
