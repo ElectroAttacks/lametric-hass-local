@@ -293,6 +293,41 @@
                     <code>set_screensaver</code> entity service. See the
                     <a href="entity-services.html">Entity Services</a> page.
                 </div>
+
+                <h3>Private API selects</h3>
+
+                <p>Three additional select entities are created on every device, backed by the undocumented
+                    Private API (<code>/api/v1</code>) instead of the documented device API:</p>
+
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Entity</th>
+                            <th>Controls</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>language</code></td>
+                            <td>Device display language (e.g. <code>en</code>, <code>de</code>)</td>
+                        </tr>
+                        <tr>
+                            <td><code>region</code></td>
+                            <td>Device region (e.g. <code>US</code>, <code>DE</code>)</td>
+                        </tr>
+                        <tr>
+                            <td><code>text_scroll_type</code></td>
+                            <td>Text scroll animation used by text-based apps</td>
+                        </tr>
+                    </tbody>
+                </table>
+
+                <div class="note">
+                    <strong>Private API availability</strong>
+                    These selects become <strong>unavailable</strong> instead of failing setup when the
+                    undocumented Private API cannot be reached or rejects the configured credentials. See
+                    <a href="index.html#private-api">Private API pairing</a> for details.
+                </div>
             </section>
 
             <!-- ── Sensor ── -->
@@ -334,6 +369,13 @@
                         </tr>
                     </tbody>
                 </table>
+
+                <h3>Private API switch</h3>
+
+                <p>One additional switch entity, <code>autoupdate</code>, is always created and controls
+                    automatic firmware updates via the undocumented Private API (<code>/api/v1</code>). Like the
+                    Private API selects above, it becomes unavailable instead of failing setup when the Private
+                    API cannot be reached.</p>
             </section>
 
             <!-- ── Text ── -->

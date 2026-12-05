@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14.2"
 
 [[package]]
@@ -1433,7 +1433,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "homeassistant", specifier = ">=2026.12.0" },
-    { name = "lametric-py", specifier = ">=1.4.0" },
+    { name = "lametric-py", specifier = ">=1.4.1" },
 ]
 
 [package.metadata.requires-dev]
@@ -1451,7 +1451,7 @@ dev = [
 
 [[package]]
 name = "lametric-py"
-version = "1.4.0"
+version = "1.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1461,9 +1461,9 @@ dependencies = [
     { name = "orjson" },
     { name = "yarl" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fe/1d/7edf81f9e1e36dc3698e460f982a5418f0eb50261b723117c248c1ad3ac6/lametric_py-1.4.0.tar.gz", hash = "sha256:f6c0238bbad3d78f878836dddd90f8d4187d1d9bca37390dcb666bbf8c8f42ad", size = 128541, upload-time = "2026-12-05T19:52:25.455Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/59/34/f46bb21bcb25cb158db17ca85c79bac592539bc295d075653662d273549d/lametric_py-1.4.1.tar.gz", hash = "sha256:8a3e68aaa5268d016aa4b56a8b936de5dee42cf712613dd9f38b7d3b64e929bd", size = 128033, upload-time = "2026-12-05T22:35:12.782Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/90/dd/be2dc322d9970bce9dad5cd7dc8a82e58a5ee4f77e610b704f81ec3c913d/lametric_py-1.4.0-py3-none-any.whl", hash = "sha256:7541b7db572bdf0340ef95c48b22d4cca79ade09ed6bb4364cf89dc63384829b", size = 24296, upload-time = "2026-12-05T19:52:24.148Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/3c/1d4eb36d8e46f2f8ee2463e2367881816853889423802549b85cce76c6ae/lametric_py-1.4.1-py3-none-any.whl", hash = "sha256:3c878b27a543c213358eb5761c9516afa107f35186bbb24246cf2026e02ff587", size = 23792, upload-time = "2026-12-05T22:35:11.822Z" },
 ]
 
 [[package]]

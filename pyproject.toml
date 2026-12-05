@@ -7,7 +7,7 @@ authors = [
 ]
 dependencies = [
     "homeassistant>=2026.12.0",
-    "lametric-py>=1.4.0",
+    "lametric-py>=1.4.1",
 ]
 requires-python = ">=3.14.2"
 readme = "README.md"

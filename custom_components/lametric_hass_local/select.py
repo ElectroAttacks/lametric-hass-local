@@ -21,6 +21,7 @@ from lametric import (
     DeviceState,
     LaMetricApiError,
     LaMetricDevice,
+    LaMetricPrivateDevice,
     ScreensaverConfig,
     ScreensaverConfigParams,
     ScreensaverModes,
@@ -32,7 +33,7 @@ from .const import (
     CONF_SCREENSAVER_MODE_PARAMS,
     SERVICE_SET_SCREENSAVER,
 )
-from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
+from .coordinator import LaMetricConfigEntry, LaMetricCoordinator, PrivateDeviceData
 from .entity import LaMetricEntity
 from .helpers import lametric_api_exception_handler
 
@@ -62,6 +63,58 @@ SELECTS = [
 ]
 
 
+@dataclass(frozen=True, kw_only=True)
+class LaMetricPrivateSelectEntityDescription(SelectEntityDescription):
+    """Description for a select backed by the undocumented Private API.
+
+    Unlike :class:`LaMetricSelectEntityDescription`, options are not static:
+    they are read from :class:`~.coordinator.PrivateDeviceData` on every
+    update, since the device itself reports which values it currently
+    supports (e.g. the languages a given firmware offers).
+    """
+
+    get_options: Callable[[PrivateDeviceData], list[str]]
+    get_current: Callable[[PrivateDeviceData], str | None]
+    set_current: Callable[
+        [LaMetricPrivateDevice, PrivateDeviceData, str], Awaitable[Any]
+    ]
+
+
+PRIVATE_SELECTS = [
+    LaMetricPrivateSelectEntityDescription(
+        icon="mdi:translate",
+        key="language",
+        translation_key="language",
+        entity_category=EntityCategory.CONFIG,
+        get_options=lambda data: data.language_options,
+        get_current=lambda data: data.language,
+        set_current=lambda device, data, option: device.set_locale(
+            f"{option}_{data.region or ''}"
+        ),
+    ),
+    LaMetricPrivateSelectEntityDescription(
+        icon="mdi:map-marker-radius",
+        key="region",
+        translation_key="region",
+        entity_category=EntityCategory.CONFIG,
+        get_options=lambda data: data.region_options,
+        get_current=lambda data: data.region,
+        set_current=lambda device, data, option: device.set_locale(
+            f"{data.language or ''}_{option}"
+        ),
+    ),
+    LaMetricPrivateSelectEntityDescription(
+        icon="mdi:format-text-rotation-none",
+        key="text_scroll_type",
+        translation_key="text_scroll_type",
+        entity_category=EntityCategory.CONFIG,
+        get_options=lambda data: [value for value, _ in data.scroll_type_options],
+        get_current=lambda data: data.scroll_type,
+        set_current=lambda device, data, option: device.set_text_animation(option),
+    ),
+]
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: LaMetricConfigEntry,
@@ -71,12 +124,17 @@ async def async_setup_entry(
     coordinator = config_entry.runtime_data
 
     async_add_entities(
-        LaMetricSelectEntity(
-            coordinator=coordinator,
-            description=description,
-        )
-        for description in SELECTS
-        if description.available(coordinator.data)
+        [
+            LaMetricSelectEntity(coordinator=coordinator, description=description)
+            for description in SELECTS
+            if description.available(coordinator.data)
+        ]
+        + [
+            LaMetricPrivateSelectEntity(
+                coordinator=coordinator, description=description
+            )
+            for description in PRIVATE_SELECTS
+        ]
     )
 
     platform = async_get_current_platform()
@@ -155,5 +213,61 @@ class LaMetricSelectEntity(LaMetricEntity, SelectEntity):
                 f"Failed to configure screensaver on LaMetric device at "
                 f"{self.coordinator.device.host}."
             ) from error
+
+        await self.coordinator.async_request_refresh()
+
+
+class LaMetricPrivateSelectEntity(LaMetricEntity, SelectEntity):
+    """Select entity backed by the undocumented Private API (``/api/v1``).
+
+    Unlike :class:`LaMetricSelectEntity`, both the current option and the
+    available options come from ``coordinator.private_data``, which is
+    ``None`` while the Private API is unreachable or rejects the configured
+    credentials - the entity reports unavailable in that case instead of
+    failing.
+    """
+
+    entity_description: LaMetricPrivateSelectEntityDescription
+
+    def __init__(
+        self,
+        coordinator: LaMetricCoordinator,
+        description: LaMetricPrivateSelectEntityDescription,
+    ) -> None:
+        """Initialize the Private-API-backed select entity."""
+        super().__init__(coordinator)
+
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.data.serial_number}-{description.key}"
+
+    @property
+    def available(self) -> bool:
+        """Return True when the coordinator reported options for this select."""
+        return super().available and self.coordinator.private_data is not None
+
+    @property
+    def options(self) -> list[str]:
+        """Return the options currently reported by the device."""
+        if self.coordinator.private_data is None:
+            return []
+
+        return self.entity_description.get_options(self.coordinator.private_data)
+
+    @property
+    def current_option(self) -> str | None:
+        """Return the currently active option."""
+        if self.coordinator.private_data is None:
+            return None
+
+        return self.entity_description.get_current(self.coordinator.private_data)
+
+    @lametric_api_exception_handler
+    async def async_select_option(self, option: str) -> None:
+        """Apply the selected option on the device."""
+        assert self.coordinator.private_data is not None
+
+        await self.entity_description.set_current(
+            self.coordinator.private_device, self.coordinator.private_data, option
+        )
 
         await self.coordinator.async_request_refresh()

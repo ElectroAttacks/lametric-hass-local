@@ -20,6 +20,7 @@
                 <li><a href="index.html#installation">Installation</a></li>
                 <li><a href="index.html#configuration">Configuration</a></li>
                 <li><a href="index.html#discovery">Discovery</a></li>
+                <li><a href="index.html#private-api">Private API pairing</a></li>
             </ul>
 
             <div class="section-label section-label-link"><a href="entities.html">Entities</a></div>
@@ -120,7 +121,7 @@
 
                 <div class="note">
                     <strong>Requirement</strong>
-                    Home Assistant 2026.12.0 or later. The Python library <code>lametric-py &ge; 1.4.0</code> is
+                    Home Assistant 2026.12.0 or later. The Python library <code>lametric-py &ge; 1.4.1</code> is
                     installed automatically as a dependency.
                 </div>
             </section>
@@ -194,6 +195,38 @@
                     <a href="https://lametric-documentation.readthedocs.io/en/latest/reference-docs/device-discovery.html"
                         target="_blank" rel="noopener">LaMetric Device Discovery</a> reference.
                 </p>
+            </section>
+
+            <!-- Private API -->
+            <section id="private-api">
+                <h2>Private API pairing <span class="badge">optional</span></h2>
+                <p>Some entities and services (see <a href="entities.html">Entities</a> and
+                    <a href="entity-services.html">Entity Services</a>) use the undocumented, reverse-engineered
+                    LaMetric Private API (<code>/api/v1</code>) instead of the documented device API. Most of
+                    these endpoints already work with the device API key entered during setup, but some require a
+                    dedicated login obtained the same way the device's own web admin and the LaMetric mobile app
+                    get one.</p>
+
+                <p>Open <strong>Settings &#8594; Devices &amp; Services &#8594; LaMetric Local &#8594;
+                    Configure</strong> and choose <em>Pair the Private API</em> to start the login. Depending on
+                    the device, you will be asked to:</p>
+
+                <ul>
+                    <li>Press the physical button on the device, or</li>
+                    <li>Enter the device's own password (shown on its web portal login screen), or</li>
+                    <li>Pick the color currently shown on the device's display from a short list of options.</li>
+                </ul>
+
+                <p>The resulting credentials are stored on the config entry and used automatically afterwards.
+                    If a Private API entity becomes unavailable (for example, because the device's web interface
+                    on port 80 is blocked on your network), it stays unavailable rather than failing the whole
+                    integration - re-run pairing from the same menu to recover.</p>
+
+                <div class="note">
+                    <strong>Undocumented API</strong>
+                    The Private API is reverse-engineered and not covered by LaMetric's official API reference.
+                    Response shapes may differ across firmware versions.
+                </div>
             </section>
 
         </main>

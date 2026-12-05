@@ -3,7 +3,7 @@
 import asyncio
 from ipaddress import IPv4Address
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_REAUTH
@@ -512,3 +512,436 @@ def test_create_entry_updates_existing_entry_during_reauth() -> None:
         reauth_entry,
         data_updates={CONF_HOST: "192.168.1.55", CONF_API_KEY: "new-secret"},
     )
+
+
+# ── LaMetricOptionsFlowHandler (Private API pairing) ─────────────────────────
+
+
+def _make_options_flow(config_entry: MagicMock) -> tuple[Any, Any]:
+    """Build an options flow instance bound to a fake config entry.
+
+    ``config_entry`` is a property without a setter on the real HA base
+    class, so it is patched onto the handler's class instead of the instance.
+    """
+    from custom_components.lametric_hass_local.config_flow import (
+        LaMetricOptionsFlowHandler,
+    )
+
+    flow = LaMetricOptionsFlowHandler()
+    flow.hass = MagicMock()
+    # Create real asyncio tasks so the progress-step machinery (task.done(),
+    # task.result()) behaves like it does against the real hass.
+    flow.hass.async_create_task = MagicMock(
+        side_effect=lambda coro, **_: asyncio.ensure_future(coro)
+    )
+    patcher = patch.object(
+        LaMetricOptionsFlowHandler,
+        "config_entry",
+        new_callable=PropertyMock,
+        return_value=config_entry,
+    )
+    patcher.start()
+    return flow, patcher
+
+
+def _make_options_config_entry(**data: Any) -> MagicMock:
+    """Build a fake config entry with a mocked coordinator as runtime_data."""
+    config_entry = MagicMock()
+    config_entry.data = data
+    coordinator = MagicMock()
+    coordinator.private_device.request_login = AsyncMock()
+    coordinator.private_device.answer_login = AsyncMock()
+    coordinator.private_device.answer_login_color = AsyncMock()
+    coordinator.private_device.login_state = AsyncMock(return_value="in-progress")
+    coordinator.private_device.finish_login = AsyncMock()
+    config_entry.runtime_data = coordinator
+    return config_entry
+
+
+def test_async_get_options_flow_returns_handler() -> None:
+    """The config flow exposes an options flow for pairing the Private API."""
+    from custom_components.lametric_hass_local.config_flow import (
+        LaMetricOptionsFlowHandler,
+    )
+
+    options_flow = LaMetricConfigFlowHandler.async_get_options_flow(MagicMock())
+
+    assert isinstance(options_flow, LaMetricOptionsFlowHandler)
+
+
+def test_options_init_starts_pairing_when_not_paired() -> None:
+    """When unpaired, the init step jumps straight into pairing."""
+    from lametric import LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.private_device.request_login.return_value = (
+        LoginChallenge(uuid="challenge-1", type="button")
+    )
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_init())
+    finally:
+        patcher.stop()
+        if flow._pair_task is not None:
+            flow._pair_task.cancel()
+
+    # "button" challenges go straight to the wait/progress step.
+    assert cast(dict[str, Any], result)["step_id"] == "pair_wait"
+
+
+def test_options_init_shows_menu_when_already_paired() -> None:
+    """When already paired, the init step offers to re-pair or forget."""
+    config_entry = _make_options_config_entry(
+        api_key="device-key", private_key="paired-key", private_password="pw"
+    )
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_init())
+    finally:
+        patcher.stop()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == "menu"
+    assert set(result_dict["menu_options"]) == {"pair", "forget"}
+
+
+def test_options_forget_removes_stored_credentials() -> None:
+    """The forget step removes private_key/private_password and reloads."""
+    config_entry = _make_options_config_entry(
+        api_key="device-key", private_key="paired-key", private_password="pw"
+    )
+    config_entry.entry_id = "entry-1"
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_forget())
+    finally:
+        patcher.stop()
+
+    updated_data = flow.hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert "private_key" not in updated_data
+    assert "private_password" not in updated_data
+    flow.hass.config_entries.async_schedule_reload.assert_called_once_with("entry-1")
+    assert cast(dict[str, Any], result)["type"] == "create_entry"
+
+
+def test_options_pair_routes_password_challenge() -> None:
+    """A password-type challenge routes to the password form."""
+    from lametric import LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.private_device.request_login.return_value = (
+        LoginChallenge(uuid="challenge-1", type="password")
+    )
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_pair())
+    finally:
+        patcher.stop()
+
+    assert cast(dict[str, Any], result)["step_id"] == "pair_password"
+
+
+def test_options_pair_routes_color_challenge() -> None:
+    """A pick_color-type challenge routes to the color form with its options."""
+    from lametric import LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.private_device.request_login.return_value = (
+        LoginChallenge(
+            uuid="challenge-1", type="pick_color", colors=["ff0000", "00ff00"]
+        )
+    )
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_pair())
+    finally:
+        patcher.stop()
+
+    assert cast(dict[str, Any], result)["step_id"] == "pair_color"
+
+
+def test_options_pair_aborts_on_connection_error() -> None:
+    """request_login failures abort the flow instead of raising."""
+    from lametric import LaMetricConnectionError
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.private_device.request_login.side_effect = (
+        LaMetricConnectionError("unreachable")
+    )
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_pair())
+    finally:
+        patcher.stop()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == "abort"
+    assert result_dict["reason"] == "cannot_connect"
+
+
+def test_options_pair_password_submits_answer_and_waits() -> None:
+    """Submitting the password form answers the challenge and starts waiting."""
+    from lametric import LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    flow, patcher = _make_options_flow(config_entry)
+    flow._challenge = LoginChallenge(uuid="challenge-1", type="password")
+
+    try:
+        result = asyncio.run(flow.async_step_pair_password({"password": "device-pw"}))
+    finally:
+        patcher.stop()
+        if flow._pair_task is not None:
+            flow._pair_task.cancel()
+
+    config_entry.runtime_data.private_device.answer_login.assert_awaited_once_with(
+        "challenge-1", {"password": "device-pw"}
+    )
+    assert cast(dict[str, Any], result)["step_id"] == "pair_wait"
+
+
+def test_options_pair_color_submits_answer_and_waits() -> None:
+    """Submitting the color form answers the challenge and starts waiting."""
+    from lametric import LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    flow, patcher = _make_options_flow(config_entry)
+    flow._challenge = LoginChallenge(
+        uuid="challenge-1", type="pick_color", colors=["ff0000"]
+    )
+
+    try:
+        result = asyncio.run(flow.async_step_pair_color({"color": "ff0000"}))
+    finally:
+        patcher.stop()
+        if flow._pair_task is not None:
+            flow._pair_task.cancel()
+
+    config_entry.runtime_data.private_device.answer_login_color.assert_awaited_once_with(
+        "challenge-1", "ff0000"
+    )
+    assert cast(dict[str, Any], result)["step_id"] == "pair_wait"
+
+
+def test_options_pair_password_answer_aborts_on_api_error() -> None:
+    """A failed password answer aborts the flow instead of raising."""
+    from lametric import LaMetricApiError, LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.private_device.answer_login.side_effect = (
+        LaMetricApiError("boom")
+    )
+    flow, patcher = _make_options_flow(config_entry)
+    flow._challenge = LoginChallenge(uuid="challenge-1", type="password")
+
+    try:
+        result = asyncio.run(flow.async_step_pair_password({"password": "wrong"}))
+    finally:
+        patcher.stop()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == "abort"
+    assert result_dict["reason"] == "cannot_connect"
+
+
+def test_options_pair_color_answer_aborts_on_api_error() -> None:
+    """A failed color answer aborts the flow instead of raising."""
+    from lametric import LaMetricApiError, LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.private_device.answer_login_color.side_effect = (
+        LaMetricApiError("boom")
+    )
+    flow, patcher = _make_options_flow(config_entry)
+    flow._challenge = LoginChallenge(
+        uuid="challenge-1", type="pick_color", colors=["ff0000"]
+    )
+
+    try:
+        result = asyncio.run(flow.async_step_pair_color({"color": "ff0000"}))
+    finally:
+        patcher.stop()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == "abort"
+    assert result_dict["reason"] == "cannot_connect"
+
+
+def test_poll_challenge_returns_final_state() -> None:
+    """_async_poll_challenge returns as soon as the state leaves in-progress."""
+    from lametric import LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.private_device.login_state.return_value = "resolved"
+    flow, patcher = _make_options_flow(config_entry)
+    flow._challenge = LoginChallenge(uuid="challenge-1", type="button")
+
+    try:
+        state = asyncio.run(flow._async_poll_challenge())
+    finally:
+        patcher.stop()
+
+    assert state == "resolved"
+
+
+def test_pair_wait_shows_progress_while_task_runs() -> None:
+    """The wait step shows a progress result while the polling task is pending."""
+    config_entry = _make_options_config_entry(api_key="device-key")
+    flow, patcher = _make_options_flow(config_entry)
+    flow.hass.async_create_task = MagicMock(
+        side_effect=lambda coro, **_: asyncio.ensure_future(coro)
+    )
+
+    async def _never_resolves() -> str:
+        await asyncio.sleep(100)
+        return "resolved"
+
+    try:
+        with patch.object(flow, "_async_poll_challenge", _never_resolves):
+            result = asyncio.run(flow.async_step_pair_wait())
+    finally:
+        patcher.stop()
+        assert flow._pair_task is not None
+        flow._pair_task.cancel()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == FlowResultType.SHOW_PROGRESS
+    assert result_dict["step_id"] == "pair_wait"
+
+
+def test_pair_wait_advances_to_finish_when_resolved() -> None:
+    """Once the task resolves successfully, the flow moves to pair_finish."""
+
+    async def _scenario() -> Any:
+        config_entry = _make_options_config_entry(api_key="device-key")
+        flow, patcher = _make_options_flow(config_entry)
+        try:
+            flow._pair_task = asyncio.ensure_future(_immediate("resolved"))
+            await flow._pair_task
+            return await flow.async_step_pair_wait()
+        finally:
+            patcher.stop()
+
+    async def _immediate(value: str) -> str:
+        return value
+
+    result = asyncio.run(_scenario())
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == FlowResultType.SHOW_PROGRESS_DONE
+    assert result_dict["step_id"] == "pair_finish"
+
+
+def test_pair_wait_advances_to_failed_when_expired() -> None:
+    """A resolved-but-not-"resolved" state (expired/canceled) goes to pair_failed."""
+
+    async def _immediate(value: str) -> str:
+        return value
+
+    async def _scenario() -> Any:
+        config_entry = _make_options_config_entry(api_key="device-key")
+        flow, patcher = _make_options_flow(config_entry)
+        try:
+            flow._pair_task = asyncio.ensure_future(_immediate("expired"))
+            await flow._pair_task
+            return await flow.async_step_pair_wait()
+        finally:
+            patcher.stop()
+
+    result = asyncio.run(_scenario())
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == FlowResultType.SHOW_PROGRESS_DONE
+    assert result_dict["step_id"] == "pair_failed"
+
+
+def test_pair_wait_advances_to_failed_on_connection_error() -> None:
+    """A connection error while polling also routes to pair_failed."""
+    from lametric import LaMetricConnectionError
+
+    async def _raise() -> str:
+        raise LaMetricConnectionError("lost connection")
+
+    async def _scenario() -> Any:
+        config_entry = _make_options_config_entry(api_key="device-key")
+        flow, patcher = _make_options_flow(config_entry)
+        try:
+            flow._pair_task = asyncio.ensure_future(_raise())
+            with pytest.raises(LaMetricConnectionError):
+                await flow._pair_task
+            return await flow.async_step_pair_wait()
+        finally:
+            patcher.stop()
+
+    result = asyncio.run(_scenario())
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == FlowResultType.SHOW_PROGRESS_DONE
+    assert result_dict["step_id"] == "pair_failed"
+
+
+def test_pair_finish_stores_credentials_and_reloads() -> None:
+    """pair_finish exchanges the challenge and persists the resulting key/password."""
+    from lametric import LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.entry_id = "entry-1"
+    config_entry.runtime_data.private_device.finish_login.return_value = (
+        "new-key",
+        "new-password",
+    )
+    flow, patcher = _make_options_flow(config_entry)
+    flow._challenge = LoginChallenge(uuid="challenge-1", type="button")
+
+    try:
+        result = asyncio.run(flow.async_step_pair_finish())
+    finally:
+        patcher.stop()
+
+    updated_data = flow.hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert updated_data["private_key"] == "new-key"
+    assert updated_data["private_password"] == "new-password"
+    flow.hass.config_entries.async_schedule_reload.assert_called_once_with("entry-1")
+    assert cast(dict[str, Any], result)["type"] == "create_entry"
+
+
+def test_pair_finish_aborts_on_api_error() -> None:
+    """A finish_login failure aborts instead of raising."""
+    from lametric import LaMetricApiError, LoginChallenge
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.private_device.finish_login.side_effect = (
+        LaMetricApiError("boom")
+    )
+    flow, patcher = _make_options_flow(config_entry)
+    flow._challenge = LoginChallenge(uuid="challenge-1", type="button")
+
+    try:
+        result = asyncio.run(flow.async_step_pair_finish())
+    finally:
+        patcher.stop()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == "abort"
+    assert result_dict["reason"] == "cannot_connect"
+
+
+def test_pair_failed_aborts_with_reason() -> None:
+    """async_step_pair_failed aborts with the pair_failed reason."""
+    config_entry = _make_options_config_entry(api_key="device-key")
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_pair_failed())
+    finally:
+        patcher.stop()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == "abort"
+    assert result_dict["reason"] == "pair_failed"

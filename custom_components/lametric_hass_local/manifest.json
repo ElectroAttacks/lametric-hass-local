@@ -24,7 +24,7 @@
     ],
     "quality_scale": "bronze",
     "requirements": [
-        "lametric-py>=1.4.0"
+        "lametric-py>=1.4.1"
     ],
     "single_config_entry": false,
     "ssdp": [

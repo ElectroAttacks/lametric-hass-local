@@ -241,6 +241,81 @@ def test_show_chart_handler_sends_notification(coordinator: MagicMock) -> None:
     coordinator.device.send_notification.assert_awaited_once()
 
 
+def test_update_widget_settings_handler_calls_private_device(
+    coordinator: MagicMock,
+) -> None:
+    """update_widget_settings handler calls private_device.update_widget_settings."""
+    from unittest.mock import patch
+
+    from custom_components.lametric_hass_local.const import (
+        CONF_APP_PACKAGE,
+        CONF_APP_WIDGET,
+        CONF_SETTINGS_CHANGES,
+        SERVICE_UPDATE_WIDGET_SETTINGS,
+    )
+
+    hass = MagicMock()
+    handlers = _register_services(hass)
+    coordinator.private_device.update_widget_settings = AsyncMock()
+
+    call = MagicMock()
+    call.data = {
+        "device_id": "device-1",
+        CONF_APP_PACKAGE: "com.lametric.xxxx",
+        CONF_APP_WIDGET: "w1",
+        CONF_SETTINGS_CHANGES: {"color.scheme": "blue"},
+    }
+
+    with patch(
+        "custom_components.lametric_hass_local.services.async_get_coordinator_by_device_id",
+        return_value=coordinator,
+    ):
+        asyncio.run(handlers[SERVICE_UPDATE_WIDGET_SETTINGS](call))
+
+    coordinator.private_device.update_widget_settings.assert_awaited_once_with(
+        package="com.lametric.xxxx", widget="w1", changes={"color.scheme": "blue"}
+    )
+
+
+def test_update_widget_settings_handler_raises_on_api_error(
+    coordinator: MagicMock,
+) -> None:
+    """A LaMetricApiError from the Private API is re-raised as HomeAssistantError."""
+    from unittest.mock import patch
+
+    from lametric import LaMetricApiError
+
+    from custom_components.lametric_hass_local.const import (
+        CONF_APP_PACKAGE,
+        CONF_APP_WIDGET,
+        CONF_SETTINGS_CHANGES,
+        SERVICE_UPDATE_WIDGET_SETTINGS,
+    )
+
+    hass = MagicMock()
+    handlers = _register_services(hass)
+    coordinator.private_device.update_widget_settings = AsyncMock(
+        side_effect=LaMetricApiError("boom")
+    )
+
+    call = MagicMock()
+    call.data = {
+        "device_id": "device-1",
+        CONF_APP_PACKAGE: "com.lametric.xxxx",
+        CONF_APP_WIDGET: "w1",
+        CONF_SETTINGS_CHANGES: {"speed": 7},
+    }
+
+    with (
+        patch(
+            "custom_components.lametric_hass_local.services.async_get_coordinator_by_device_id",
+            return_value=coordinator,
+        ),
+        pytest.raises(HomeAssistantError),
+    ):
+        asyncio.run(handlers[SERVICE_UPDATE_WIDGET_SETTINGS](call))
+
+
 def test_coerce_stream_config_from_dict_path() -> None:
     """_coerce_stream_config calls StreamConfig.from_dict when given a dict."""
     from unittest.mock import MagicMock, patch

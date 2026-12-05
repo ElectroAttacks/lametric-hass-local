@@ -26,15 +26,19 @@ from lametric import (
 )
 
 from .const import (
+    CONF_APP_PACKAGE,
+    CONF_APP_WIDGET,
     CONF_CYCLES,
     CONF_DATA,
     CONF_ICON_TYPE,
     CONF_MESSAGE,
     CONF_PRIORITY,
+    CONF_SETTINGS_CHANGES,
     CONF_SOUND,
     DOMAIN,
     SERVICE_SHOW_CHART,
     SERVICE_SHOW_MESSAGE,
+    SERVICE_UPDATE_WIDGET_SETTINGS,
 )
 from .coordinator import LaMetricCoordinator
 from .helpers import async_get_coordinator_by_device_id, async_handle_lametric_call
@@ -63,6 +67,15 @@ SERVICE_SHOW_MESSAGE_SCHEMA = SERVICE_BASE_SCHEMA.extend(
 SERVICE_SHOW_CHART_SCHEMA = SERVICE_BASE_SCHEMA.extend(
     {
         vol.Required(CONF_DATA): vol.All(cv.ensure_list, [vol.Coerce(int)]),
+    }
+)
+
+SERVICE_UPDATE_WIDGET_SETTINGS_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_DEVICE_ID): cv.string,
+        vol.Required(CONF_APP_PACKAGE): cv.string,
+        vol.Required(CONF_APP_WIDGET): cv.string,
+        vol.Required(CONF_SETTINGS_CHANGES): dict,
     }
 )
 
@@ -100,6 +113,33 @@ def async_setup_services(hass: HomeAssistant) -> None:
             ],
         )
 
+    async def _async_service_update_widget_settings(call: ServiceCall) -> None:
+        """Handle the update_widget_settings service call.
+
+        Reaches the undocumented Private API (/api/v1) that exposes
+        app/widget settings not covered by the documented device API, such as
+        a custom indicator app's color scheme.
+        """
+        coordinator = async_get_coordinator_by_device_id(
+            hass, call.data[CONF_DEVICE_ID]
+        )
+
+        await async_handle_lametric_call(
+            coordinator.private_device.update_widget_settings(
+                package=call.data[CONF_APP_PACKAGE],
+                widget=call.data[CONF_APP_WIDGET],
+                changes=call.data[CONF_SETTINGS_CHANGES],
+            ),
+            host=coordinator.device.host,
+            connection_error_message=(
+                "Failed to connect to LaMetric device at {host} while updating "
+                "widget settings."
+            ),
+            api_error_message=(
+                "API error while updating widget settings on LaMetric device at {host}."
+            ),
+        )
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_SHOW_CHART,
@@ -113,6 +153,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
         _async_service_message,
         schema=SERVICE_SHOW_MESSAGE_SCHEMA,
         description_placeholders={"icons_url": "https://developer.lametric.com/icons"},
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UPDATE_WIDGET_SETTINGS,
+        _async_service_update_widget_settings,
+        schema=SERVICE_UPDATE_WIDGET_SETTINGS_SCHEMA,
     )
 
 

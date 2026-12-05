@@ -26,6 +26,35 @@
             }
         }
     },
+    "options": {
+        "abort": {
+            "cannot_connect": "Failed to connect to the device.",
+            "pair_failed": "The login was not confirmed, expired, or was canceled on the device."
+        },
+        "progress": {
+            "pair_wait": "Waiting for the login to be confirmed on the device\u2026"
+        },
+        "step": {
+            "init": {
+                "menu_options": {
+                    "forget": "Forget Private API credentials",
+                    "pair": "(Re-)pair the Private API"
+                }
+            },
+            "pair_color": {
+                "data": {
+                    "color": "Color shown on the device"
+                },
+                "description": "Pick the color currently shown on the device's display to confirm you have physical access to it."
+            },
+            "pair_password": {
+                "data": {
+                    "password": "Device password"
+                },
+                "description": "Enter the password shown on the device's own web portal login screen."
+            }
+        }
+    },
     "entity": {
         "button": {
             "dismiss_all_notifications": {
@@ -57,6 +86,15 @@
                     "auto": "Auto",
                     "manual": "Manual"
                 }
+            },
+            "language": {
+                "name": "Language"
+            },
+            "region": {
+                "name": "Region"
+            },
+            "text_scroll_type": {
+                "name": "Text scroll animation"
             }
         },
         "sensor": {
@@ -65,6 +103,9 @@
             }
         },
         "switch": {
+            "autoupdate": {
+                "name": "Automatic updates"
+            },
             "bluetooth_active": {
                 "name": "Bluetooth"
             },
@@ -206,6 +247,28 @@
                 }
             },
             "name": "Set screensaver"
+        },
+        "update_widget_settings": {
+            "description": "Change settings of a custom app's widget via the undocumented Private API. Advanced use only: most apps have no documented setting keys, so inspect the app in the LaMetric mobile app or developer portal first.",
+            "fields": {
+                "device_id": {
+                    "description": "The LaMetric device hosting the widget.",
+                    "name": "Device"
+                },
+                "package": {
+                    "description": "Package name of the app (e.g. com.lametric.xxxx).",
+                    "name": "App package"
+                },
+                "widget": {
+                    "description": "Widget (app instance) ID to update.",
+                    "name": "Widget"
+                },
+                "changes": {
+                    "description": "Mapping of setting keys (dotted paths allowed, e.g. color.scheme) to new values.",
+                    "name": "Changes"
+                }
+            },
+            "name": "Update widget settings"
         }
     },
     "selector": {

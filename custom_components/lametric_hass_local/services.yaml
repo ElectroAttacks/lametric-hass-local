@@ -205,3 +205,22 @@ set_screensaver:
       example: "{enabled: true, start_time: '2000-01-01T22:00:00', end_time: '2000-01-01T08:00:00'}"
       selector:
         object:
+
+update_widget_settings:
+  fields:
+    device_id: *device_id
+    package:
+      required: true
+      example: "com.lametric.xxxx"
+      selector:
+        text:
+    widget:
+      required: true
+      example: "w1"
+      selector:
+        text:
+    changes:
+      required: true
+      example: "{color.scheme: 'blue', speed: 7}"
+      selector:
+        object:

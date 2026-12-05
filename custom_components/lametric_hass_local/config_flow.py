@@ -1,16 +1,29 @@
 """Config flow for discovering and connecting LaMetric devices."""
 
+from __future__ import annotations
+
+import asyncio
 from collections.abc import Mapping
 from ipaddress import ip_address
 from typing import Any, Self, cast, override
 
 import probatio as vol
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_MAC
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -26,8 +39,10 @@ from homeassistant.util.network import is_link_local
 from lametric import (
     BuiltinSound,
     IconType,
+    LaMetricApiError,
     LaMetricConnectionError,
     LaMetricDevice,
+    LoginChallenge,
     Notification,
     NotificationData,
     NotificationPriority,
@@ -36,7 +51,15 @@ from lametric import (
 )
 from yarl import URL
 
-from .const import DEVICES_URL, DOMAIN, LOGGER
+from .const import (
+    CONF_PRIVATE_KEY,
+    CONF_PRIVATE_PASSWORD,
+    DEVICES_URL,
+    DOMAIN,
+    LOGGER,
+    PRIVATE_API_LOGIN_POLL_INTERVAL,
+)
+from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
 
 
 class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
@@ -47,6 +70,14 @@ class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
     discovered_host: str
     discovered_name: str
     discovered: bool = False
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(
+        config_entry: ConfigEntry,
+    ) -> LaMetricOptionsFlowHandler:
+        """Get the options flow for pairing the undocumented Private API."""
+        return LaMetricOptionsFlowHandler()
 
     @override
     def is_matching(self, other_flow: Self) -> bool:
@@ -277,3 +308,207 @@ class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
                 CONF_MAC: state.wifi.mac,
             },
         )
+
+
+class LaMetricOptionsFlowHandler(OptionsFlow):
+    """Options flow to pair the undocumented Private API (``/api/v1``).
+
+    Some Private API endpoints reject the device API key and require a
+    dedicated login obtained through the same challenge the device's own web
+    admin and the LaMetric app use: the user presses the device's button,
+    enters its password, or picks the color currently shown on its display.
+    The result (a key/password pair) is stored on the config entry and used
+    instead of the device API key for all Private API requests.
+    """
+
+    _challenge: LoginChallenge | None = None
+    _pair_task: asyncio.Task[str] | None = None
+
+    @property
+    def _coordinator(self) -> LaMetricCoordinator:
+        """Return the coordinator owning the device and Private API clients."""
+        return cast(LaMetricConfigEntry, self.config_entry).runtime_data
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Start pairing directly, or offer to re-pair/forget when already paired."""
+
+        if not self.config_entry.data.get(CONF_PRIVATE_KEY):
+            return await self.async_step_pair()
+
+        return self.async_show_menu(step_id="init", menu_options=["pair", "forget"])
+
+    async def async_step_forget(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Remove the stored Private API credentials and reload the entry."""
+
+        data = dict(self.config_entry.data)
+        data.pop(CONF_PRIVATE_KEY, None)
+        data.pop(CONF_PRIVATE_PASSWORD, None)
+
+        self.hass.config_entries.async_update_entry(self.config_entry, data=data)
+        self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
+
+        return self.async_create_entry(title="", data={})
+
+    async def async_step_pair(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Request a login challenge and branch on how it must be answered."""
+
+        coordinator = self._coordinator
+
+        try:
+            self._challenge = await coordinator.private_device.request_login()
+        except LaMetricApiError:
+            return self.async_abort(reason="cannot_connect")
+
+        if self._challenge.type == "password":
+            return await self.async_step_pair_password()
+        if self._challenge.type == "pick_color":
+            return await self.async_step_pair_color()
+        return await self.async_step_pair_wait()
+
+    async def async_step_pair_password(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the device password the login challenge wants."""
+
+        assert self._challenge is not None
+
+        if user_input is not None:
+            coordinator = self._coordinator
+
+            try:
+                await coordinator.private_device.answer_login(
+                    self._challenge.uuid, {"password": user_input["password"]}
+                )
+            except LaMetricApiError:
+                return self.async_abort(reason="cannot_connect")
+
+            return await self.async_step_pair_wait()
+
+        return self.async_show_form(
+            step_id="pair_password",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("password"): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_pair_color(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask which of the offered colors is currently shown on the device."""
+
+        assert self._challenge is not None
+
+        if user_input is not None:
+            coordinator = self._coordinator
+
+            try:
+                await coordinator.private_device.answer_login_color(
+                    self._challenge.uuid, user_input["color"]
+                )
+            except LaMetricApiError:
+                return self.async_abort(reason="cannot_connect")
+
+            return await self.async_step_pair_wait()
+
+        colors = self._challenge.colors or []
+
+        return self.async_show_form(
+            step_id="pair_color",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("color"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=color, label=f"#{color.upper()}")
+                                for color in colors
+                            ]
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_pair_wait(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Poll the challenge while the device waits for it to be confirmed."""
+
+        if self._pair_task is None:
+            self._pair_task = self.hass.async_create_task(
+                self._async_poll_challenge(), eager_start=False
+            )
+
+        if not self._pair_task.done():
+            return self.async_show_progress(
+                step_id="pair_wait",
+                progress_action="pair_wait",
+                progress_task=self._pair_task,
+            )
+
+        try:
+            state = self._pair_task.result()
+        except LaMetricApiError:
+            return self.async_show_progress_done(next_step_id="pair_failed")
+
+        if state != "resolved":
+            return self.async_show_progress_done(next_step_id="pair_failed")
+
+        return self.async_show_progress_done(next_step_id="pair_finish")
+
+    async def _async_poll_challenge(self) -> str:
+        """Poll the challenge state until it is no longer in progress."""
+
+        assert self._challenge is not None
+        coordinator = self._coordinator
+
+        while True:
+            state = await coordinator.private_device.login_state(self._challenge.uuid)
+
+            if state != "in-progress":
+                return state
+
+            await asyncio.sleep(PRIVATE_API_LOGIN_POLL_INTERVAL.total_seconds())
+
+    async def async_step_pair_finish(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Exchange the resolved challenge for credentials and store them."""
+
+        assert self._challenge is not None
+        coordinator = self._coordinator
+
+        try:
+            key, password = await coordinator.private_device.finish_login(
+                self._challenge.uuid
+            )
+        except LaMetricApiError:
+            return self.async_abort(reason="cannot_connect")
+
+        self.hass.config_entries.async_update_entry(
+            self.config_entry,
+            data={
+                **self.config_entry.data,
+                CONF_PRIVATE_KEY: key,
+                CONF_PRIVATE_PASSWORD: password,
+            },
+        )
+        self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
+
+        return self.async_create_entry(title="", data={})
+
+    async def async_step_pair_failed(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Abort after the challenge expired, was canceled, or otherwise failed."""
+
+        return self.async_abort(reason="pair_failed")

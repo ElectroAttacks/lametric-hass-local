@@ -165,3 +165,122 @@ def test_setup_entry_adds_available_switches(coordinator: MagicMock) -> None:
     asyncio.run(async_setup_entry(MagicMock(), config_entry, collected.extend))  # type: ignore[arg-type]
     # bluetooth is available in the default fixture
     assert len(collected) >= 1
+
+
+# ── LaMetricPrivateSwitchEntity (Private API) ────────────────────────────────
+
+
+def _autoupdate_description():
+    from custom_components.lametric_hass_local.switch import PRIVATE_SWITCHES
+
+    return next(s for s in PRIVATE_SWITCHES if s.key == "autoupdate")
+
+
+def test_private_switch_is_on_reflects_autoupdate_enabled(
+    coordinator: MagicMock,
+) -> None:
+    """is_on mirrors PrivateDeviceData.autoupdate_enabled."""
+    from custom_components.lametric_hass_local.coordinator import PrivateDeviceData
+    from custom_components.lametric_hass_local.switch import LaMetricPrivateSwitchEntity
+
+    coordinator.private_data = PrivateDeviceData(
+        autoupdate_enabled=True,
+        language=None,
+        region=None,
+        language_options=[],
+        region_options=[],
+        scroll_type=None,
+        scroll_type_options=[],
+    )
+    entity = LaMetricPrivateSwitchEntity(
+        coordinator=coordinator, description=_autoupdate_description()
+    )
+
+    assert entity.is_on is True
+
+
+def test_private_switch_unavailable_when_private_data_is_none(
+    coordinator: MagicMock,
+) -> None:
+    """available() is False when the Private API has not reported data."""
+    from custom_components.lametric_hass_local.switch import LaMetricPrivateSwitchEntity
+
+    coordinator.private_data = None
+    entity = LaMetricPrivateSwitchEntity(
+        coordinator=coordinator, description=_autoupdate_description()
+    )
+
+    assert entity.available is False
+
+
+def test_private_switch_unavailable_when_field_is_none(coordinator: MagicMock) -> None:
+    """available() is False when the Private API reported no value for this field."""
+    from custom_components.lametric_hass_local.coordinator import PrivateDeviceData
+    from custom_components.lametric_hass_local.switch import LaMetricPrivateSwitchEntity
+
+    coordinator.private_data = PrivateDeviceData(
+        autoupdate_enabled=None,
+        language=None,
+        region=None,
+        language_options=[],
+        region_options=[],
+        scroll_type=None,
+        scroll_type_options=[],
+    )
+    entity = LaMetricPrivateSwitchEntity(
+        coordinator=coordinator, description=_autoupdate_description()
+    )
+
+    assert entity.available is False
+
+
+def test_private_switch_turn_on_calls_set_autoupdate_true(
+    coordinator: MagicMock,
+) -> None:
+    """async_turn_on calls private_device.set_autoupdate(True)."""
+    from custom_components.lametric_hass_local.switch import LaMetricPrivateSwitchEntity
+
+    coordinator.private_device.set_autoupdate = AsyncMock()
+    entity = LaMetricPrivateSwitchEntity(
+        coordinator=coordinator, description=_autoupdate_description()
+    )
+
+    asyncio.run(entity.async_turn_on())
+
+    coordinator.private_device.set_autoupdate.assert_awaited_once_with(True)
+
+
+def test_private_switch_turn_off_calls_set_autoupdate_false(
+    coordinator: MagicMock,
+) -> None:
+    """async_turn_off calls private_device.set_autoupdate(False)."""
+    from custom_components.lametric_hass_local.switch import LaMetricPrivateSwitchEntity
+
+    coordinator.private_device.set_autoupdate = AsyncMock()
+    entity = LaMetricPrivateSwitchEntity(
+        coordinator=coordinator, description=_autoupdate_description()
+    )
+
+    asyncio.run(entity.async_turn_off())
+
+    coordinator.private_device.set_autoupdate.assert_awaited_once_with(False)
+
+
+def test_setup_entry_always_adds_private_switches(coordinator: MagicMock) -> None:
+    """async_setup_entry adds Private-API switches regardless of device model."""
+    from custom_components.lametric_hass_local.switch import (
+        PRIVATE_SWITCHES,
+        LaMetricPrivateSwitchEntity,
+        async_setup_entry,
+    )
+
+    config_entry = MagicMock()
+    config_entry.runtime_data = coordinator
+
+    collected: list = []
+    asyncio.run(async_setup_entry(MagicMock(), config_entry, collected.extend))  # type: ignore[arg-type]
+
+    private_entities = [
+        e for e in collected if isinstance(e, LaMetricPrivateSwitchEntity)
+    ]
+    assert len(private_entities) == len(PRIVATE_SWITCHES)

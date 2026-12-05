@@ -26,6 +26,35 @@
             }
         }
     },
+    "options": {
+        "abort": {
+            "cannot_connect": "Verbindung zum Ger\u00e4t fehlgeschlagen.",
+            "pair_failed": "Der Login wurde nicht best\u00e4tigt, ist abgelaufen oder wurde am Ger\u00e4t abgebrochen."
+        },
+        "progress": {
+            "pair_wait": "Warte auf Best\u00e4tigung des Logins am Ger\u00e4t\u2026"
+        },
+        "step": {
+            "init": {
+                "menu_options": {
+                    "forget": "Private-API-Zugangsdaten entfernen",
+                    "pair": "Private API (erneut) koppeln"
+                }
+            },
+            "pair_color": {
+                "data": {
+                    "color": "Am Ger\u00e4t angezeigte Farbe"
+                },
+                "description": "W\u00e4hle die Farbe aus, die aktuell auf dem Display des Ger\u00e4ts angezeigt wird, um zu best\u00e4tigen, dass du physischen Zugriff darauf hast."
+            },
+            "pair_password": {
+                "data": {
+                    "password": "Ger\u00e4tepasswort"
+                },
+                "description": "Gib das Passwort ein, das im Login-Bildschirm des Web-Portals des Ger\u00e4ts angezeigt wird."
+            }
+        }
+    },
     "entity": {
         "button": {
             "dismiss_all_notifications": {
@@ -57,6 +86,15 @@
                     "auto": "Automatisch",
                     "manual": "Manuell"
                 }
+            },
+            "language": {
+                "name": "Sprache"
+            },
+            "region": {
+                "name": "Region"
+            },
+            "text_scroll_type": {
+                "name": "Text-Scroll-Animation"
             }
         },
         "sensor": {
@@ -65,6 +103,9 @@
             }
         },
         "switch": {
+            "autoupdate": {
+                "name": "Automatische Updates"
+            },
             "bluetooth_active": {
                 "name": "Bluetooth"
             },
@@ -206,6 +247,28 @@
                 }
             },
             "name": "Bildschirmschoner einstellen"
+        },
+        "update_widget_settings": {
+            "description": "\u00c4ndert Einstellungen eines Custom-App-Widgets \u00fcber die undokumentierte Private API. Nur f\u00fcr fortgeschrittene Anwendungen: die meisten Apps haben keine dokumentierten Einstellungsschl\u00fcssel, daher zuerst die App in der LaMetric-App oder im Developer Portal pr\u00fcfen.",
+            "fields": {
+                "device_id": {
+                    "description": "Das LaMetric-Ger\u00e4t, auf dem sich das Widget befindet.",
+                    "name": "Ger\u00e4t"
+                },
+                "package": {
+                    "description": "Paketname der App (z. B. com.lametric.xxxx).",
+                    "name": "App-Paket"
+                },
+                "widget": {
+                    "description": "ID der zu aktualisierenden Widget-Instanz.",
+                    "name": "Widget"
+                },
+                "changes": {
+                    "description": "Zuordnung von Einstellungsschl\u00fcsseln (gepunktete Pfade erlaubt, z. B. color.scheme) zu neuen Werten.",
+                    "name": "\u00c4nderungen"
+                }
+            },
+            "name": "Widget-Einstellungen aktualisieren"
         }
     },
     "selector": {

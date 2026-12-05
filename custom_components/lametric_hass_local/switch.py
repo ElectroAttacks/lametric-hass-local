@@ -10,9 +10,9 @@ from homeassistant.components.switch import SwitchEntity, SwitchEntityDescriptio
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from lametric import DeviceModels, DeviceState, LaMetricDevice
+from lametric import DeviceModels, DeviceState, LaMetricDevice, LaMetricPrivateDevice
 
-from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
+from .coordinator import LaMetricConfigEntry, LaMetricCoordinator, PrivateDeviceData
 from .entity import LaMetricEntity
 from .helpers import lametric_api_exception_handler
 
@@ -54,6 +54,31 @@ SWITCHES = [
 ]
 
 
+@dataclass(frozen=True, kw_only=True)
+class LaMetricPrivateSwitchEntityDescription(SwitchEntityDescription):
+    """Entity description for a switch backed by the undocumented Private API.
+
+    Unlike :class:`LaMetricSwitchEntityDescription`, state is read from
+    :class:`~.coordinator.PrivateDeviceData` instead of the documented device
+    API's ``DeviceState``.
+    """
+
+    get_state: Callable[[PrivateDeviceData], bool | None]
+    set_state: Callable[[LaMetricPrivateDevice, bool], Awaitable[Any]]
+
+
+PRIVATE_SWITCHES = [
+    LaMetricPrivateSwitchEntityDescription(
+        icon="mdi:cloud-download-outline",
+        key="autoupdate",
+        translation_key="autoupdate",
+        entity_category=EntityCategory.CONFIG,
+        get_state=lambda data: data.autoupdate_enabled,
+        set_state=lambda device, enabled: device.set_autoupdate(enabled),
+    ),
+]
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: LaMetricConfigEntry,
@@ -62,18 +87,25 @@ async def async_setup_entry(
     """Set up LaMetric switch entities for a config entry.
 
     Switch entities are not created for the SKY model, which lacks
-    the hardware controls exposed by these switches.
+    the hardware controls exposed by these switches. Private-API-backed
+    switches are always created; they become unavailable instead when the
+    Private API cannot be reached or rejects the configured credentials.
     """
 
     coordinator = config_entry.runtime_data
 
     async_add_entities(
-        LaMetricSwitchEntity(
-            coordinator=coordinator,
-            description=description,
-        )
-        for description in SWITCHES
-        if description.available(coordinator.data)
+        [
+            LaMetricSwitchEntity(coordinator=coordinator, description=description)
+            for description in SWITCHES
+            if description.available(coordinator.data)
+        ]
+        + [
+            LaMetricPrivateSwitchEntity(
+                coordinator=coordinator, description=description
+            )
+            for description in PRIVATE_SWITCHES
+        ]
     )
 
 
@@ -117,5 +149,59 @@ class LaMetricSwitchEntity(LaMetricEntity, SwitchEntity):
     async def async_turn_off(self, **_kwargs: Any) -> None:
         """Turn the switch off."""
         await self.entity_description.set_state(self.coordinator.device, False)
+
+        await self.coordinator.async_request_refresh()
+
+
+class LaMetricPrivateSwitchEntity(LaMetricEntity, SwitchEntity):
+    """Switch entity backed by the undocumented Private API (``/api/v1``).
+
+    Unlike :class:`LaMetricSwitchEntity`, state comes from
+    ``coordinator.private_data``, which is ``None`` while the Private API is
+    unreachable or rejects the configured credentials - the entity reports
+    unavailable in that case instead of failing.
+    """
+
+    entity_description: LaMetricPrivateSwitchEntityDescription
+
+    def __init__(
+        self,
+        coordinator: LaMetricCoordinator,
+        description: LaMetricPrivateSwitchEntityDescription,
+    ) -> None:
+        """Initialize the Private-API-backed switch entity."""
+
+        super().__init__(coordinator)
+
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.data.serial_number}-{description.key}"
+
+    @property
+    def available(self) -> bool:
+        """Return True when the coordinator reported a value for this switch."""
+        if not super().available or self.coordinator.private_data is None:
+            return False
+
+        return (
+            self.entity_description.get_state(self.coordinator.private_data) is not None
+        )
+
+    @property
+    def is_on(self) -> bool:
+        """Return the current on/off state of the switch."""
+        assert self.coordinator.private_data is not None
+        return bool(self.entity_description.get_state(self.coordinator.private_data))
+
+    @lametric_api_exception_handler  # type: ignore[arg-type]
+    async def async_turn_on(self, **_kwargs: Any) -> None:
+        """Turn the switch on."""
+        await self.entity_description.set_state(self.coordinator.private_device, True)
+
+        await self.coordinator.async_request_refresh()
+
+    @lametric_api_exception_handler  # type: ignore[arg-type]
+    async def async_turn_off(self, **_kwargs: Any) -> None:
+        """Turn the switch off."""
+        await self.entity_description.set_state(self.coordinator.private_device, False)
 
         await self.coordinator.async_request_refresh()

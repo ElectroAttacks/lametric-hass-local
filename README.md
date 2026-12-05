@@ -13,7 +13,7 @@ Local Home Assistant integration for LaMetric devices using the device API
 
 - Home Assistant 2026.12.0 or later
 - A LaMetric device on the local network
-- `lametric-py ≥ 1.4.0` (installed automatically as a dependency)
+- `lametric-py ≥ 1.4.1` (installed automatically as a dependency)
 
 ## Development
 
