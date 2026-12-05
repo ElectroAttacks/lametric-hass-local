@@ -6,7 +6,7 @@ authors = [
     { name = "Caspar Weber" }
 ]
 dependencies = [
-    "homeassistant>=2026.11.0",
+    "homeassistant>=2026.12.0",
     "lametric-py>=1.4.0",
 ]
 requires-python = ">=3.14.2"
@@ -25,8 +25,8 @@ dev = [
     "pre-commit>=4.5.1",
     "python-semantic-release>=10.5.3",
     "commitizen>=4.13.10",
-    "pytest-homeassistant>=2026.11.0",
-    "homeassistant>=2026.11.0",
+    "pytest-homeassistant>=2026.12.0",
+    "homeassistant>=2026.12.0",
 ]
 
 # ------------------------------------------------------------------------------
