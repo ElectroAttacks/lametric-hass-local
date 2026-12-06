@@ -84,6 +84,7 @@ CONF_STREAM_CLOCK: Final = "clock"
 CONF_STREAM_CLOCK_COLOR: Final = "clock_color"
 CONF_STREAM_MASK: Final = "mask"
 STREAM_MASK_NONE: Final = "-1"
+STREAM_STATUS_RECEIVING: Final = "receiving"
 
 
 # Screensaver service fields.

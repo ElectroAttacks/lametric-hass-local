@@ -6,6 +6,7 @@ import math
 from collections.abc import Callable, Mapping
 from typing import Any, cast
 
+import aiohttp
 import probatio as vol
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
@@ -24,6 +25,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.color import brightness_to_value, value_to_brightness
 from lametric import (
     DeviceModels,
+    LaMetricApiError,
     StreamConfig,
 )
 from lametric.const import CanvasRenderMode
@@ -43,6 +45,7 @@ from .const import (
     CONF_STREAM_RGB_DATA,
     CONF_STREAM_SESSION_ID,
     CONF_STREAM_TRANSITION,
+    LOGGER,
     SERVICE_GET_SKY_LAYOUT,
     SERVICE_GET_SKY_MASKS,
     SERVICE_SEND_STREAM_DATA,
@@ -432,17 +435,17 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         # Pause before the device switches to streaming: a poll in that moment
         # would time out and mark the entities unavailable.
         if prepared is not None:
-            await self.coordinator.async_set_stream_polling_paused(True)
+            await self.coordinator.async_set_stream_rendering(True)
         try:
             session_id = await self.coordinator.device.start_stream(
                 stream_config=config
             )
         except Exception:
-            await self.coordinator.async_set_stream_polling_paused(False)
+            await self.coordinator.async_set_stream_rendering(False)
             raise
 
         if session_id is None:
-            await self.coordinator.async_set_stream_polling_paused(False)
+            await self.coordinator.async_set_stream_rendering(False)
             return {
                 "success": False,
                 "message": (
@@ -455,7 +458,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         self._stream_render_mode = config.render_mode
 
         if prepared is None:
-            await self.coordinator.async_set_stream_polling_paused(False)
+            await self.coordinator.async_set_stream_rendering(False)
             await self.coordinator.async_request_refresh()
             return {"success": True, "session_id": session_id}
 
@@ -466,7 +469,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             await self.coordinator.device.stop_stream()
             self._stream_session_id = None
             self._stream_render_mode = None
-            await self.coordinator.async_set_stream_polling_paused(False)
+            await self.coordinator.async_set_stream_rendering(False)
             raise
 
         return {"success": True, "session_id": session_id}
@@ -570,9 +573,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         """Forget a renderer that ended on its own."""
         self._renderer = None
         self.async_write_ha_state()
-        self.hass.async_create_task(
-            self.coordinator.async_set_stream_polling_paused(False)
-        )
+        self.hass.async_create_task(self.coordinator.async_set_stream_rendering(False))
 
     async def _async_stop_renderer(self, *, resume: bool = True) -> None:
         """Stop the background renderer, if any, and resume polling."""
@@ -580,12 +581,22 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         if renderer is not None:
             await renderer.async_stop()
             if resume:
-                await self.coordinator.async_set_stream_polling_paused(False)
+                await self.coordinator.async_set_stream_rendering(False)
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop rendering when the entity goes away."""
+        had_renderer = self._renderer is not None
         await self._async_stop_renderer(resume=False)
-        self.coordinator.stream_polling_paused = False
+        self.coordinator.stream_rendering = False
+        if had_renderer:
+            # Leave the device idle so that the next coordinator, for example after
+            # a reload, does not start by polling a device that is still streaming.
+            try:
+                await self.coordinator.device.stop_stream()
+            except (LaMetricApiError, TimeoutError, aiohttp.ClientError) as error:
+                LOGGER.debug("Could not stop the stream on removal: %s", error)
+            self._stream_session_id = None
+            self._stream_render_mode = None
         await super().async_will_remove_from_hass()
 
     @lametric_api_exception_handler(
@@ -603,7 +614,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         await self.coordinator.device.stop_stream()
         self._stream_session_id = None
         self._stream_render_mode = None
-        await self.coordinator.async_set_stream_polling_paused(False)
+        await self.coordinator.async_set_stream_rendering(False)
 
         await self.coordinator.async_request_refresh()
 

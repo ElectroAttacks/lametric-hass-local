@@ -428,12 +428,16 @@ data:
                     rejected.</p>
 
                 <div class="tip">
-                    <strong>Polling during rendering</strong>
-                    While a background renderer runs, the device is too busy to answer its HTTP API in time.
-                    The integration therefore pauses its regular 30&nbsp;s poll and only checks the stream
-                    status instead; a failed check or a status other than <code>receiving</code> is logged as a
-                    warning and entities stay available. Display values such as brightness are refreshed again
-                    after <code>stop_stream</code> or when the renderer ends.
+                    <strong>Polling while the device streams</strong>
+                    While the device receives a stream, its HTTP API is too slow to answer in time. The
+                    integration therefore stops its regular 30&nbsp;s poll and only checks the stream status
+                    instead. This applies while a background renderer runs and whenever the device reports
+                    <code>receiving</code>, also after a reload or for a stream from another sender. Layout and
+                    mask catalog are then served from their cache. A failed check, or a status other than
+                    <code>receiving</code> while a renderer runs, is logged as a warning and entities stay
+                    available. Display values such as brightness are refreshed again after
+                    <code>stop_stream</code> or once the device no longer receives. Removing or reloading the
+                    integration stops a running renderer and its stream.
                 </div>
 
                 <h3>Example: renderer with live updates</h3>

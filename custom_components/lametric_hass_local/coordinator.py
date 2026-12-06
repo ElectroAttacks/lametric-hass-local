@@ -38,6 +38,7 @@ from .const import (
     LOGGER,
     PRIVATE_API_REFRESH_INTERVAL,
     STREAM_MASK_NONE,
+    STREAM_STATUS_RECEIVING,
     UPDATE_INTERVAL,
 )
 from .sky_layout import SkyLayout, parse_layout
@@ -101,7 +102,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             session=async_get_clientsession(hass),
         )
         self.stream_state = None
-        self.stream_polling_paused = False
+        self.stream_rendering = False
         self._stream_check_failed = False
         self.apps = {}
         self.private_data = None
@@ -129,42 +130,66 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             update_interval=UPDATE_INTERVAL,
         )
 
+    @property
+    def streaming(self) -> bool:
+        """Return whether the device is busy receiving a stream.
+
+        While it is, its HTTP API answers too slowly for regular polling, so
+        everything that talks to the device must stay with light requests and
+        serve cached data. True while a renderer of this integration streams
+        and while the device itself reports that it receives frames, which
+        also covers a stream this coordinator did not start, for example after
+        the integration was reloaded.
+        """
+        return self.stream_rendering or (
+            self.stream_state is not None
+            and self.stream_state.status == STREAM_STATUS_RECEIVING
+        )
+
     async def _async_update_data(self) -> DeviceState:
         """Fetch the latest device state from the local API.
 
         Raises ConfigEntryAuthFailed on authentication errors so Home Assistant
         can prompt the user to re-enter credentials. Maps other API errors to
         UpdateFailed so the coordinator can retry on the next poll interval.
+
+        While the device streams only its stream status is checked and the data
+        stays as it is. The first fetch after the coordinator was created still
+        needs the device state, but then skips everything else.
         """
-        if self.stream_polling_paused and self.data is not None:
+        if self.streaming and self.data is not None:
             await self._async_check_stream()
             return self.data
 
         started = monotonic()
         device_state = await self._async_fetch_device_state()
         LOGGER.debug("Polled %s in %.2f s", self.device.host, monotonic() - started)
-        await self._async_refresh_apps_if_needed()
         await self._async_refresh_stream_state(device_state)
+        if self.streaming:
+            return device_state
+
+        await self._async_refresh_apps_if_needed()
         await self._async_refresh_private_data_if_needed(device_state)
 
         return device_state
 
-    async def async_set_stream_polling_paused(self, paused: bool) -> None:
-        """Pause the full poll while a renderer keeps the device busy streaming.
+    async def async_set_stream_rendering(self, rendering: bool) -> None:
+        """Tell the coordinator that a renderer of this integration (de)activates.
 
-        The device answers its HTTP API too slowly under the stream, so a full
-        poll would time out and mark every entity unavailable.
+        Entities stay available when this switches on: a poll that failed while
+        the stream started must not keep them unavailable until the next check.
+        Switching off polls again, once the device no longer reports receiving.
         """
-        if paused == self.stream_polling_paused:
+        if rendering == self.stream_rendering:
             return
-        self.stream_polling_paused = paused
+        self.stream_rendering = rendering
         self._stream_check_failed = False
-        if not paused:
-            await self.async_request_refresh()
-        elif not self.last_update_success and self.data is not None:
-            # A poll that failed while the stream started must not keep the
-            # entities unavailable until the next check.
-            self.async_set_updated_data(self.data)
+        if rendering:
+            if not self.last_update_success and self.data is not None:
+                self.async_set_updated_data(self.data)
+            return
+        await self.async_refresh_stream_state()
+        await self.async_request_refresh()
 
     async def async_refresh_stream_state(self) -> None:
         """Refresh the stream state without failing; keep the old one on errors."""
@@ -176,7 +201,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             )
 
     async def _async_check_stream(self) -> None:
-        """Check the stream while polling is paused; never fail the coordinator."""
+        """Check the stream while the device is busy; never fail the coordinator."""
         try:
             stream = await self.device.stream_state
         except (LaMetricApiError, TimeoutError, aiohttp.ClientError) as error:
@@ -188,7 +213,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             return
         self._stream_check_failed = False
         self.stream_state = stream
-        if str(stream.status) != "receiving":
+        if self.stream_rendering and stream.status != STREAM_STATUS_RECEIVING:
             LOGGER.warning(
                 "%s reports stream status %s while a renderer is running",
                 self.device.host,
@@ -201,8 +226,11 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             if (
                 self.sky_layout is not None
                 and self._last_layout_refresh is not None
-                and monotonic() - self._last_layout_refresh
-                < PRIVATE_API_REFRESH_INTERVAL.total_seconds()
+                and (
+                    self.streaming
+                    or monotonic() - self._last_layout_refresh
+                    < PRIVATE_API_REFRESH_INTERVAL.total_seconds()
+                )
             ):
                 return self.sky_layout
 
@@ -254,9 +282,9 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
     async def _async_get_sky_masks_locked(self) -> list[dict[str, str]]:
         """Refresh the catalog at most once while concurrent consumers wait."""
-        if (
-            self._last_mask_refresh is None
-            or monotonic() - self._last_mask_refresh
+        if self._last_mask_refresh is None or (
+            not self.streaming
+            and monotonic() - self._last_mask_refresh
             >= PRIVATE_API_REFRESH_INTERVAL.total_seconds()
         ):
             masks: dict[str, tuple[str, str]] = {}
