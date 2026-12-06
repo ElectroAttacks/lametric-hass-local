@@ -8,49 +8,17 @@ from typing import Any
 import probatio as vol
 from homeassistant.components.scene import Scene as SceneEntity
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity_platform import (
-    AddConfigEntryEntitiesCallback,
-    async_get_current_platform,
-)
-from lametric.device_apps import App, Parameter, Widget
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.translation import async_get_translations
+from lametric.device_apps import App, Widget
 
+from .const import DOMAIN
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
 from .entity import LaMetricEntity
 from .helpers import lametric_api_exception_handler
-
-ATTR_ACTION_ID = "action_id"  # Action to trigger on the widget
-ATTR_ACTION_PARAMETERS = "action_parameters"  # Optional action parameters
-ATTR_ACTION_VISIBLE = "visible"  # Bring widget to foreground on activation
-
-SERVICE_ACTIVATE_ACTION = "activate_action"
-
-# Validators for the parameter data types LaMetric apps publish in their
-# action definitions, used to build the input schema of one action.
-_PARAMETER_VALIDATORS: dict[str, Any] = {
-    "bool": vol.Boolean(),
-    "int": vol.Coerce(int),
-    "string": vol.Coerce(str),
-}
-
-
-def _build_action_schema(parameters: dict[str, Parameter]) -> vol.Schema:
-    """Build the input schema of one widget action from its parameter spec.
-
-    The app's published action definitions are the source of truth: required
-    parameters must be present, unknown parameters are rejected, and values
-    are coerced to the declared data type where it is known.
-    """
-    schema: dict[Any, Any] = {}
-
-    for name, parameter in parameters.items():
-        marker = vol.Required(name) if parameter.required else vol.Optional(name)
-        schema[marker] = _PARAMETER_VALIDATORS.get(
-            parameter.data_type, lambda value: value
-        )
-
-    return vol.Schema(schema)
+from .services import WidgetActionServices, _build_action_schema
 
 
 def _scene_unique_id(serial_number: str, app_id: str, widget_id: str) -> str:
@@ -106,17 +74,6 @@ async def async_setup_entry(
 
     config_entry.async_on_unload(coordinator.async_add_listener(_async_sync_entities))
 
-    platform = async_get_current_platform()
-    platform.async_register_entity_service(
-        SERVICE_ACTIVATE_ACTION,
-        {
-            vol.Required(ATTR_ACTION_ID): str,
-            vol.Optional(ATTR_ACTION_PARAMETERS): dict,
-            vol.Optional(ATTR_ACTION_VISIBLE, default=True): bool,
-        },
-        "_async_activate_action",
-    )
-
 
 class LaMetricSceneEntity(LaMetricEntity, SceneEntity):
     """Scene entity that targets one fixed app/widget pair."""
@@ -140,6 +97,17 @@ class LaMetricSceneEntity(LaMetricEntity, SceneEntity):
             coordinator.data.serial_number, app.id, widget_id
         )
         self._attr_name = app.title or app.id
+
+    async def async_added_to_hass(self) -> None:
+        """Register action services only after the scene has been added."""
+        await super().async_added_to_hass()
+        translations = await async_get_translations(
+            self.hass, self.hass.config.language, "services", {DOMAIN}
+        )
+        services = WidgetActionServices(self, translations)
+        self.async_on_remove(services.async_remove)
+        self.async_on_remove(self.coordinator.async_add_listener(services.async_sync))
+        services.async_sync()
 
     @property
     def _app(self) -> App | None:
@@ -177,8 +145,7 @@ class LaMetricSceneEntity(LaMetricEntity, SceneEntity):
         """Return whether the widget is currently visible on the device.
 
         The app's action definitions are deliberately not exposed here; they
-        are only used to validate activate_action service calls and to build
-        each action's input schema.
+        are used to validate widget-action service calls and build their forms.
         """
         widget = self._widget
 
@@ -203,13 +170,13 @@ class LaMetricSceneEntity(LaMetricEntity, SceneEntity):
         action_parameters: dict[str, Any] | None = None,
         visible: bool = True,
     ) -> None:
-        """Trigger a specific action on the widget (platform entity service)."""
+        """Trigger a bound widget action using its current parameter definition."""
         app, _widget = self._require_widget()
         actions = app.actions or {}
 
         if action_id not in actions:
             available = ", ".join(actions) or "none"
-            raise ValueError(
+            raise ServiceValidationError(
                 f"Action '{action_id}' is not available for app '{self._app_id}'. "
                 f"Available actions: {available}"
             )
@@ -218,8 +185,8 @@ class LaMetricSceneEntity(LaMetricEntity, SceneEntity):
             action_parameters = _build_action_schema(actions[action_id])(
                 action_parameters or {}
             )
-        except vol.Invalid as error:
-            raise ValueError(
+        except (vol.Invalid, ValueError) as error:
+            raise ServiceValidationError(
                 f"Invalid parameters for action '{action_id}': {error}"
             ) from error
 

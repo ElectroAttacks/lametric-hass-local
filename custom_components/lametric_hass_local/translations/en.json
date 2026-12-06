@@ -122,7 +122,7 @@
         "image": {
             "sky_preview": {
                 "name": "SKY layout preview",
-                "attributes": {
+                "state_attributes": {
                     "selected_mask_id": {
                         "name": "Selected mask ID"
                     },
@@ -165,7 +165,7 @@
                 "state": {
                     "none": "None"
                 },
-                "attributes": {
+                "state_attributes": {
                     "selected_mask_id": {
                         "name": "Selected mask ID"
                     },
@@ -201,19 +201,15 @@
         }
     },
     "services": {
-        "activate_action": {
+        "widget_action": {
             "description": "Trigger an action on a LaMetric widget.",
             "fields": {
-                "action_id": {
-                    "description": "The action to trigger (e.g. stopwatch.start).",
-                    "name": "Action ID"
-                },
                 "action_parameters": {
                     "description": "Parameters for the action, validated against the action parameters the app publishes.",
                     "name": "Action parameters"
                 },
                 "visible": {
-                    "description": "Bring the widget to the foreground after triggering the action.",
+                    "description": "Bring the widget to the foreground before triggering the action.",
                     "name": "Visible"
                 }
             },

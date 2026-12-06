@@ -29,7 +29,7 @@
                 <li><a href="services.html#legacy-notify" style="padding-left:1.4rem">notify platform</a></li>
                 <li><a href="services.html#show-chart">show_chart</a></li>
                 <li><a href="services.html#set-screensaver">set_screensaver</a></li>
-                <li><a href="services.html#activate-action">activate_action</a></li>
+                <li><a href="services.html#activate-action">Widget actions</a></li>
             </ul>
 
             <div class="section-label section-label-link"><a href="streaming.html">Streaming (SKY)</a></div>
@@ -634,9 +634,9 @@ data:
                         target="_blank" rel="noopener">Display API</a>.
                 </p>
             </section>
-            <!-- activate_action -->
+            <!-- Widget actions -->
             <section id="activate-action">
-                <h2>activate_action</h2>
+                <h2>Widget actions</h2>
 
                 <div class="api-ref">
                     <span class="api-method put">PUT</span>
@@ -649,8 +649,12 @@ data:
                     <span class="api-version">API 2.1.0+</span>
                 </div>
 
-                <p>Triggers a widget-specific action on a LaMetric app. This service targets a
-                    <strong>scene entity</strong> (one per installed app widget). It combines two API calls:
+                <p>Each loaded LaMetric scene with published actions provides a separate service for
+                    each action. In Developer Tools &rarr; Actions or the automation editor, select
+                    the service named <strong>device / scene (widget ID) / action ID</strong>.
+                    The scene and action are fixed: there is no target or action-ID input, and only
+                    that action's parameters appear. Scenes without actions provide no action services.
+                    Each service combines two API calls:
                 </p>
                 <ol>
                     <li>If <code>visible</code>&nbsp;=&nbsp;<code>true</code> (the default): activate the widget via
@@ -662,7 +666,7 @@ data:
                 <div class="note">
                     <strong>Comparison with scene.turn_on</strong>
                     Calling the standard <code>scene.turn_on</code> service on a LaMetric scene entity only brings
-                    the widget to the foreground (step&nbsp;1). <code>activate_action</code> additionally fires a
+                    the widget to the foreground (step&nbsp;1). A widget-action service additionally fires a
                     widget-specific action (step&nbsp;2), which is required for apps that respond to input commands
                     (e.g.&nbsp;countdown timer, weather location change).
                 </div>
@@ -680,22 +684,14 @@ data:
                     </thead>
                     <tbody>
                         <tr>
-                            <td><code>action_id</code></td>
-                            <td>yes</td>
-                            <td>&#8212;</td>
-                            <td>string</td>
-                            <td>ID of the action to trigger. Must be one of the actions the app
-                                publishes; unknown IDs are rejected with a list of the available ones.
-                                Common examples: <code>next</code>, <code>prev</code>, <code>start</code>,
-                                <code>reset</code>.
-                            </td>
-                        </tr>
-                        <tr>
                             <td><code>action_parameters</code></td>
-                            <td>no</td>
+                            <td>if the action has required parameters</td>
                             <td>&#8212;</td>
                             <td>object (key-value map)</td>
-                            <td>Parameters for the action as a normal object/dict. The payload is
+                            <td>A structured form with a boolean selector for <code>bool</code>,
+                                an integer input for <code>int</code>, and a text input for
+                                <code>string</code>. Parameterless actions omit this field. In YAML,
+                                parameters remain a normal object/dict. The payload is
                                 validated against the parameter definitions the app publishes for the
                                 action: required parameters must be present, unknown parameters are
                                 rejected, and values are coerced to the declared data type
@@ -713,6 +709,13 @@ data:
                     </tbody>
                 </table>
 
+                <p>Services are synchronized when installed-app metadata refreshes and removed when
+                    their scene is unloaded or their widget/action disappears. Service IDs follow
+                    <code>widget_action_&lt;normalized_action_id&gt;_&lt;identity_digest&gt;</code>.
+                    The digest identifies the device serial number, app, widget and action; renaming
+                    an entity does not change it. Actions with unsupported parameter data types
+                    are not registered and produce a warning in the integration logs.</p>
+
                 <h3>Device API body</h3>
                 <pre><code>POST /api/v2/device/apps/:package/widgets/:widget_id/actions
 
@@ -722,20 +725,27 @@ data:
   "activate": true       // set to visible field value
 }</code></pre>
 
-                <h3>Example: trigger a countdown timer start</h3>
-                <pre><code>service: lametric_hass_local.activate_action
-target:
-  entity_id: scene.lametric_countdown
+                <h3>Migration from activate_action</h3>
+                <div class="note">
+                    <strong>Breaking change:</strong> The generic
+                    <code>lametric_hass_local.activate_action</code> service has been removed.
+                    Existing automations must select the new service for their original scene and
+                    action, remove <code>target</code> and <code>data.action_id</code>, and retain
+                    <code>action_parameters</code> and <code>visible</code> where applicable.
+                    Copy the actual service ID from Developer Tools or the automation editor's
+                    YAML view; the IDs below are placeholders, not callable services.
+                </div>
+
+                <h3>Example: trigger a parameterless countdown start</h3>
+                <pre><code>action: lametric_hass_local.widget_action_start_REPLACE_WITH_IDENTITY_DIGEST
 data:
-  action_id: "start"
   visible: true</code></pre>
 
-                <h3>Example: navigate a news feed widget</h3>
-                <pre><code>service: lametric_hass_local.activate_action
-target:
-  entity_id: scene.lametric_news
+                <h3>Example: an action publishing an integer duration parameter</h3>
+                <pre><code>action: lametric_hass_local.widget_action_configure_REPLACE_WITH_IDENTITY_DIGEST
 data:
-  action_id: "next"
+  action_parameters:
+    duration: 90
   visible: true</code></pre>
 
                 <p>Full API reference:

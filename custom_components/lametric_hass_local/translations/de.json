@@ -122,7 +122,7 @@
         "image": {
             "sky_preview": {
                 "name": "SKY-Layoutvorschau",
-                "attributes": {
+                "state_attributes": {
                     "selected_mask_id": {
                         "name": "Ausgew\u00e4hlte Masken-ID"
                     },
@@ -165,7 +165,7 @@
                 "state": {
                     "none": "Keine"
                 },
-                "attributes": {
+                "state_attributes": {
                     "selected_mask_id": {
                         "name": "Ausgew\u00e4hlte Masken-ID"
                     },
@@ -201,19 +201,15 @@
         }
     },
     "services": {
-        "activate_action": {
+        "widget_action": {
             "description": "L\u00f6st eine Aktion an einem LaMetric-Widget aus.",
             "fields": {
-                "action_id": {
-                    "description": "Die auszul\u00f6sende Aktion (z. B. stopwatch.start).",
-                    "name": "Aktions-ID"
-                },
                 "action_parameters": {
                     "description": "Parameter der Aktion. Sie werden gegen die von der App ver\u00f6ffentlichten Aktionsparameter validiert.",
                     "name": "Aktionsparameter"
                 },
                 "visible": {
-                    "description": "Widget nach dem Ausl\u00f6sen der Aktion in den Vordergrund bringen.",
+                    "description": "Widget vor dem Ausl\u00f6sen der Aktion in den Vordergrund bringen.",
                     "name": "Sichtbar"
                 }
             },
