@@ -22,11 +22,12 @@ from lametric import (
     LaMetricApiError,
     LaMetricAuthenticationError,
     LaMetricConnectionError,
-    LaMetricDevice,
-    LaMetricPrivateDevice,
     StreamState,
 )
 
+from .clients import StreamingDevice as LaMetricDevice
+from .clients import StreamingPrivateDevice as LaMetricPrivateDevice
+from .clients import require_idle
 from .const import (
     APPS_REFRESH_INTERVAL,
     CONF_PRIVATE_KEY,
@@ -38,7 +39,6 @@ from .const import (
     LOGGER,
     PRIVATE_API_REFRESH_INTERVAL,
     STREAM_MASK_NONE,
-    STREAM_STATUS_RECEIVING,
     UPDATE_INTERVAL,
 )
 from .sky_layout import SkyLayout, parse_layout
@@ -46,8 +46,7 @@ from .sky_mask import rasterize_mask
 
 type LaMetricConfigEntry = ConfigEntry[LaMetricCoordinator]
 
-# The last device state of every entry. It outlives a coordinator, so that a
-# recreated one does not have to ask a device that is streaming for its state.
+# Remember device state so an active stream can always serve cached data.
 STATE_CACHE_KEY = f"{DOMAIN}_state_cache"
 
 
@@ -95,10 +94,12 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
     def __init__(self, hass: HomeAssistant, config_entry: LaMetricConfigEntry) -> None:
         """Set up the LaMetric device client and coordinator."""
+        self.stream_active = False
         self.device = LaMetricDevice(
             host=config_entry.data[CONF_HOST],
             api_key=config_entry.data[CONF_API_KEY],
             session=async_get_clientsession(hass),
+            is_streaming=lambda: self.streaming,
         )
         # The Private API accepts the device API key directly (empty password)
         # until the pairing step in the options flow stores dedicated
@@ -109,10 +110,9 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             or config_entry.data[CONF_API_KEY],
             password=config_entry.data.get(CONF_PRIVATE_PASSWORD, ""),
             session=async_get_clientsession(hass),
+            is_streaming=lambda: self.streaming,
         )
         self.stream_state = None
-        self.stream_rendering = False
-        self._stream_check_failed = False
         self.apps = {}
         self.private_data = None
         self._last_apps_refresh = None
@@ -141,19 +141,8 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
     @property
     def streaming(self) -> bool:
-        """Return whether the device is busy receiving a stream.
-
-        While it is, its HTTP API answers too slowly for regular polling, so
-        everything that talks to the device must stay with light requests and
-        serve cached data. True while a renderer of this integration streams
-        and while the device itself reports that it receives frames, which
-        also covers a stream this coordinator did not start, for example after
-        the integration was reloaded.
-        """
-        return self.stream_rendering or (
-            self.stream_state is not None
-            and self.stream_state.status == STREAM_STATUS_RECEIVING
-        )
+        """Return the local stream flag, without querying the device."""
+        return self.stream_active
 
     async def _async_update_data(self) -> DeviceState:
         """Fetch the latest device state from the local API.
@@ -162,20 +151,14 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         can prompt the user to re-enter credentials. Maps other API errors to
         UpdateFailed so the coordinator can retry on the next poll interval.
 
-        While the device streams only its stream status is checked and the data
-        stays as it is. The first fetch after the coordinator was created still
-        needs the device state, but then skips everything else.
+        During a local stream all reads, including stream status, stay cached.
         """
-        if self.streaming and self.data is not None:
-            await self._async_check_stream()
-            return self.data
-
-        if self.data is None and (cached := self._cached_state) is not None:
-            # A recreated coordinator, for example after a reload, must not start
-            # by asking a device that is streaming for its state.
-            await self.async_refresh_stream_state()
-            if self.streaming:
+        if self.streaming:
+            if self.data is not None:
+                return self.data
+            if (cached := self._cached_state) is not None:
                 return cached
+            raise UpdateFailed("Device state is unavailable during an active stream")
 
         started = monotonic()
         device_state = await self._async_fetch_device_state()
@@ -201,51 +184,33 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             state
         )
 
-    async def async_set_stream_rendering(self, rendering: bool) -> None:
-        """Tell the coordinator that a renderer of this integration (de)activates.
+    async def async_set_stream_active(self, active: bool) -> None:
+        """Mark a stream started or ended independently of device status.
 
         Entities stay available when this switches on: a poll that failed while
         the stream started must not keep them unavailable until the next check.
-        Switching off polls again, once the device no longer reports receiving.
+        Switching off resumes normal polling immediately.
         """
-        if rendering == self.stream_rendering:
+        if active == self.stream_active:
             return
-        self.stream_rendering = rendering
-        self._stream_check_failed = False
-        if rendering:
+        self.stream_active = active
+        if active:
+            self.device.cached_stream_state = self.stream_state
             if not self.last_update_success and self.data is not None:
                 self.async_set_updated_data(self.data)
             return
-        await self.async_refresh_stream_state()
+        self.device.cached_stream_state = None
         await self.async_request_refresh()
 
     async def async_refresh_stream_state(self) -> None:
         """Refresh the stream state without failing; keep the old one on errors."""
+        if self.streaming:
+            return
         try:
             self.stream_state = await self.device.stream_state
         except (LaMetricApiError, TimeoutError, aiohttp.ClientError) as error:
             LOGGER.debug(
                 "Failed to refresh stream state for %s: %s", self.device.host, error
-            )
-
-    async def _async_check_stream(self) -> None:
-        """Check the stream while the device is busy; never fail the coordinator."""
-        try:
-            stream = await self.device.stream_state
-        except (LaMetricApiError, TimeoutError, aiohttp.ClientError) as error:
-            if not self._stream_check_failed:
-                LOGGER.warning(
-                    "Could not check the stream of %s: %s", self.device.host, error
-                )
-            self._stream_check_failed = True
-            return
-        self._stream_check_failed = False
-        self.stream_state = stream
-        if self.stream_rendering and stream.status != STREAM_STATUS_RECEIVING:
-            LOGGER.warning(
-                "%s reports stream status %s while a renderer is running",
-                self.device.host,
-                stream.status,
             )
 
     async def async_get_sky_layout(self) -> SkyLayout:
@@ -262,6 +227,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             ):
                 return self.sky_layout
 
+            require_idle(self.streaming)
             self.sky_layout = None
             self._last_layout_refresh = None
             try:
@@ -315,6 +281,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             and monotonic() - self._last_mask_refresh
             >= PRIVATE_API_REFRESH_INTERVAL.total_seconds()
         ):
+            require_idle(self.streaming)
             masks: dict[str, tuple[str, str]] = {}
             for item in await self.private_device.get_panel_masks():
                 if not isinstance(item, dict):
@@ -391,6 +358,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             raise HomeAssistantError(f"Unknown SKY mask: {identifier}")
         if identifier in self._mask_images:
             return self._mask_images[identifier]
+        require_idle(self.streaming)
         path = self._mask_catalog[identifier][1]
         revision = self.mask_catalog_revision
         # Do not follow redirects: the private API cookie must stay on this device.
@@ -483,6 +451,8 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
     async def _async_refresh_apps_if_needed(self) -> None:
         """Refresh installed apps on first load and then on a slower cadence."""
+        if self.streaming:
+            return
         if (
             self._last_apps_refresh is not None
             and monotonic() - self._last_apps_refresh
@@ -508,6 +478,8 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
     async def _async_refresh_stream_state(self, device_state: DeviceState) -> None:
         """Refresh SKY stream state without failing the primary coordinator poll."""
+        if self.streaming:
+            return
         if device_state.model != DeviceModels.SKY:
             self.stream_state = None
             return
@@ -545,6 +517,8 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         challenge asks for the web_admin password, which the user does not
         know, so the Private API is never offered for it.
         """
+        if self.streaming:
+            return
         if device_state.model == DeviceModels.LEGACY_TIME:
             self.private_data = None
             return

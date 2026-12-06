@@ -245,40 +245,12 @@ class SkyRenderer:
     async def _run(self, sock: socket.socket) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time()
-        failing = False
-        broken = False
         window_start, window_frames = loop.time(), 0
         try:
             while True:
-                try:
-                    frame = self.render(monotonic())
-                except Exception:
-                    # One bad frame must not end the stream; say so once.
-                    if not broken:
-                        LOGGER.exception("Failed to render a SKY frame, skipping it")
-                        broken = True
-                    frame = None
-                else:
-                    broken = False
-                if frame is not None:
-                    try:
-                        sock.send(self._header + frame)
-                        window_frames += 1
-                        if failing:
-                            LOGGER.info("The SKY receives frames again")
-                            failing = False
-                    except BlockingIOError:
-                        # Send buffer full: drop the frame like any lost datagram.
-                        pass
-                    except OSError as error:
-                        # UDP has no delivery guarantee: keep going, the device may
-                        # only be busy or briefly unreachable.
-                        if not failing:
-                            LOGGER.warning(
-                                "Failed to send SKY frames, will keep trying: %s",
-                                error,
-                            )
-                            failing = True
+                frame = self.render(monotonic())
+                sock.send(self._header + frame)
+                window_frames += 1
                 elapsed = loop.time() - window_start
                 if elapsed >= STATS_WINDOW:
                     actual = window_frames / elapsed

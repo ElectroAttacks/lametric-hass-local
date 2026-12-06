@@ -53,6 +53,7 @@ from .const import (
     SERVICE_STOP_STREAM,
     SERVICE_UPDATE_STREAM_RENDERER,
     STREAM_MASK_NONE,
+    STREAM_STATUS_RECEIVING,
 )
 from .coordinator import (
     LaMetricConfigEntry,
@@ -371,7 +372,9 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         )
         return {
             **renderer,
-            "stream_status": stream.status,
+            "stream_status": (
+                STREAM_STATUS_RECEIVING if self.coordinator.streaming else stream.status
+            ),
             "canvas_pixel": {
                 "height": stream.canvas.pixel.size.height,
                 "width": stream.canvas.pixel.size.width,
@@ -428,24 +431,32 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         self, config: StreamConfig, renderer: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Start a pixel-streaming session, optionally rendered in the background."""
+        if self.coordinator.stream_state is None:
+            await self.coordinator.async_refresh_stream_state()
+        if self.coordinator.stream_state is None:
+            raise ServiceValidationError("Stream canvas information is unavailable")
         prepared = None
         if renderer is not None:
             prepared = await self._async_prepare_renderer(config.render_mode, renderer)
         await self._async_stop_renderer(resume=False)
         # Pause before the device switches to streaming: a poll in that moment
         # would time out and mark the entities unavailable.
-        if prepared is not None:
-            await self.coordinator.async_set_stream_rendering(True)
+        await self.coordinator.async_set_stream_active(True)
         try:
             session_id = await self.coordinator.device.start_stream(
                 stream_config=config
             )
         except Exception:
-            await self.coordinator.async_set_stream_rendering(False)
+            self._stream_session_id = None
+            self._stream_render_mode = None
+            await self.coordinator.async_set_stream_active(False)
             raise
 
         if session_id is None:
-            await self.coordinator.async_set_stream_rendering(False)
+            self._stream_session_id = None
+            self._stream_render_mode = None
+            LOGGER.warning("Failed to start stream on %s", self.coordinator.device.host)
+            await self.coordinator.async_set_stream_active(False)
             return {
                 "success": False,
                 "message": (
@@ -458,18 +469,12 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         self._stream_render_mode = config.render_mode
 
         if prepared is None:
-            await self.coordinator.async_set_stream_rendering(False)
-            await self.coordinator.async_request_refresh()
             return {"success": True, "session_id": session_id}
 
         try:
-            await self.coordinator.async_refresh_stream_state()
             await self._start_renderer(session_id, prepared)
         except ValueError, HomeAssistantError:
-            await self.coordinator.device.stop_stream()
-            self._stream_session_id = None
-            self._stream_render_mode = None
-            await self.coordinator.async_set_stream_rendering(False)
+            await self._async_stop_stream()
             raise
 
         return {"success": True, "session_id": session_id}
@@ -573,7 +578,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         """Forget a renderer that ended on its own."""
         self._renderer = None
         self.async_write_ha_state()
-        self.hass.async_create_task(self.coordinator.async_set_stream_rendering(False))
+        self.hass.async_create_task(self._async_stop_stream())
 
     async def _async_stop_renderer(self, *, resume: bool = True) -> None:
         """Stop the background renderer, if any, and resume polling."""
@@ -581,14 +586,14 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         if renderer is not None:
             await renderer.async_stop()
             if resume:
-                await self.coordinator.async_set_stream_rendering(False)
+                await self.coordinator.async_set_stream_active(False)
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop rendering when the entity goes away."""
-        had_renderer = self._renderer is not None
+        had_stream = self._stream_session_id is not None
         await self._async_stop_renderer(resume=False)
-        self.coordinator.stream_rendering = False
-        if had_renderer:
+        self.coordinator.stream_active = False
+        if had_stream:
             # Leave the device idle so that the next coordinator, for example after
             # a reload, does not start by polling a device that is still streaming.
             try:
@@ -611,12 +616,12 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
     async def _async_stop_stream(self) -> None:
         """Stop an active pixel-streaming session (SKY only)."""
         await self._async_stop_renderer(resume=False)
-        await self.coordinator.device.stop_stream()
-        self._stream_session_id = None
-        self._stream_render_mode = None
-        await self.coordinator.async_set_stream_rendering(False)
-
-        await self.coordinator.async_request_refresh()
+        try:
+            await self.coordinator.device.stop_stream()
+        finally:
+            self._stream_session_id = None
+            self._stream_render_mode = None
+            await self.coordinator.async_set_stream_active(False)
 
     async def _async_update_stream_renderer(self, **options: Any) -> None:
         """Change options of the running renderer; omitted options stay as they are."""
@@ -672,13 +677,26 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         mask: str | None = None,
     ) -> None:
         """Send RGB pixel data to an active streaming session (SKY only)."""
-        rgb_data = await self._async_apply_stream_overlays(
-            session_id, rgb_data, clock, clock_color, mask
-        )
-        await self.coordinator.device.send_stream_data(
-            session_id=session_id,
-            rgb888_data=rgb_data,
-        )
+        try:
+            rgb_data = await self._async_apply_stream_overlays(
+                session_id, rgb_data, clock, clock_color, mask
+            )
+            await self.coordinator.device.send_stream_data(
+                session_id=session_id,
+                rgb888_data=rgb_data,
+            )
+        except Exception as error:
+            try:
+                await self._async_stop_stream()
+            except (
+                HomeAssistantError,
+                TimeoutError,
+                aiohttp.ClientError,
+            ) as stop_error:
+                LOGGER.warning("Could not stop the failed stream: %s", stop_error)
+            if isinstance(error, ValueError):
+                raise ServiceValidationError(str(error)) from error
+            raise
 
     async def _async_apply_stream_overlays(
         self,

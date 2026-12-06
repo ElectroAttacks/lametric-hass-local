@@ -213,7 +213,7 @@ def test_renderer_drops_frames_instead_of_drifting_when_slow() -> None:
     assert 3 <= len(sent) <= 8
 
 
-def test_renderer_keeps_running_when_the_send_buffer_is_full() -> None:
+def test_renderer_stops_when_the_send_buffer_is_full() -> None:
     attempts: list[bytes] = []
 
     def full(packet: bytes) -> None:
@@ -227,14 +227,14 @@ def test_renderer_keeps_running_when_the_send_buffer_is_full() -> None:
         with _network(asyncio.get_running_loop(), sock):
             await renderer.async_start()
             await asyncio.sleep(0.3)
-            assert renderer.running
+            assert not renderer.running
             await renderer.async_stop()
 
     asyncio.run(run())
-    assert len(attempts) > 3
+    assert len(attempts) == 1
 
 
-def test_renderer_keeps_running_through_send_failures_and_recovers() -> None:
+def test_renderer_stops_and_notifies_on_send_failure() -> None:
     sent: list[bytes] = []
     state = {"fail": True}
 
@@ -247,22 +247,25 @@ def test_renderer_keeps_running_through_send_failures_and_recovers() -> None:
         sock = MagicMock()
         sock.send.side_effect = send
         renderer = _renderer(_effect(), fps=30)
+        stopped = MagicMock()
+        renderer._on_stopped = stopped
         with (
             _network(asyncio.get_running_loop(), sock),
             patch("custom_components.lametric_hass_local.sky_render.LOGGER") as log,
         ):
             await renderer.async_start()
             await asyncio.sleep(0.3)
-            assert renderer.running
+            assert not renderer.running
             state["fail"] = False
             await asyncio.sleep(0.2)
-            assert renderer.running
+            assert not renderer.running
             await renderer.async_stop()
-            log.warning.assert_called_once()
-            log.info.assert_called_once()
+            log.exception.assert_called_once()
+            stopped.assert_called_once()
+            sock.close.assert_called_once()
 
     asyncio.run(run())
-    assert sent
+    assert not sent
 
 
 def test_renderer_start_fails_cleanly_when_the_device_cannot_be_reached() -> None:
@@ -460,7 +463,7 @@ def test_renderer_refuses_to_start_when_the_first_frame_cannot_be_rendered() -> 
     asyncio.run(run())
 
 
-def test_renderer_survives_a_frame_that_fails_to_render() -> None:
+def test_renderer_stops_on_a_frame_that_fails_to_render() -> None:
     sent: list[bytes] = []
     calls = {"count": 0}
 
@@ -468,6 +471,8 @@ def test_renderer_survives_a_frame_that_fails_to_render() -> None:
         sock = MagicMock()
         sock.send.side_effect = sent.append
         renderer = _renderer(_effect(), fps=30)
+        stopped = MagicMock()
+        renderer._on_stopped = stopped
         render = renderer.render
 
         def flaky(now: float) -> bytes:
@@ -483,9 +488,10 @@ def test_renderer_survives_a_frame_that_fails_to_render() -> None:
         ):
             await renderer.async_start()
             await asyncio.sleep(0.3)
-            assert renderer.running
+            assert not renderer.running
             await renderer.async_stop()
             log.exception.assert_called_once()
+            stopped.assert_called_once()
 
     asyncio.run(run())
-    assert len(sent) >= 4
+    assert len(sent) == 1

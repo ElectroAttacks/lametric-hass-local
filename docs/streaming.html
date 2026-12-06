@@ -126,8 +126,9 @@ cards:
             <!-- Light entity attributes -->
             <section id="light-attributes">
                 <h2>Light entity stream attributes</h2>
-                <p>The <a href="entities.html#light">Light entity</a> always exposes the current stream state
-                    and canvas dimensions as extra state attributes, updated on every coordinator poll:</p>
+                <p>The <a href="entities.html#light">Light entity</a> exposes stream status and canvas
+                    dimensions as extra state attributes. During a local stream the status follows the
+                    integration's active flag and the dimensions remain cached:</p>
 
                 <table>
                     <thead>
@@ -430,14 +431,15 @@ data:
                 <div class="tip">
                     <strong>Polling while the device streams</strong>
                     While the device receives a stream, its HTTP API is too slow to answer in time. The
-                    integration therefore stops its regular 30&nbsp;s poll and only checks the stream status
-                    instead. This applies while a background renderer runs and whenever the device reports
-                    <code>receiving</code>, also after a reload or for a stream from another sender. Layout and
-                    mask catalog are then served from their cache. A failed check, or a status other than
-                    <code>receiving</code> while a renderer runs, is logged as a warning and entities stay
-                    available. Display values such as brightness are refreshed again after
-                    <code>stop_stream</code> or once the device no longer receives. Removing or reloading the
-                    integration stops a running renderer and its stream.
+                    integration therefore blocks all GET requests, including stream status, from
+                    <code>start_stream</code> until <code>stop_stream</code> or a render/send failure.
+                    This applies with and without a background renderer. Stream metadata, layout and
+                    masks are served from cache; uncached reads fail explicitly and require stopping the
+                    stream first. Load needed layout and mask data before starting. Display values such as
+                    brightness are refreshed after the stream ends. A failed frame terminates the renderer
+                    instead of retrying. UDP cannot detect every frame rejected or lost at the device.
+                    External streams are not detected by the local flag. Removing or reloading the
+                    integration stops its active stream.
                 </div>
 
                 <h3>Example: renderer with live updates</h3>
@@ -469,14 +471,14 @@ data:
             <section id="send-frames">
                 <h2>send_stream_data</h2>
 
-                <p>Sends one RGB888 frame to an active LMSP stream session. The service fetches the current
-                    stream state itself on every call (to get the UDP port and validate the session), so you only
-                    need to supply the <code>session_id</code> and the pixel data.</p>
+                <p>Sends one RGB888 frame to an active LMSP stream session using cached stream metadata.
+                    Supply the <code>session_id</code> and the pixel data; no HTTP read is performed
+                    during a stream started by this integration.</p>
 
                 <div class="note">
                     <strong>Frame transport</strong>
-                    Frames are sent as UDP datagrams. The client may read stream state over HTTP; enabling a
-                    mask or clock also requires the local private API for the layout and mask data.
+                    Frames are sent as UDP datagrams. Masks and clock overlays use cached layout and mask
+                    data. A render or send error ends the local stream and resumes polling.
                 </div>
 
                 <h3>Fields</h3>

@@ -18,6 +18,10 @@ from lametric import (
 )
 from lametric.device_states import DeviceState
 
+from custom_components.lametric_hass_local.clients import (
+    StreamingDevice,
+    StreamingPrivateDevice,
+)
 from custom_components.lametric_hass_local.const import (
     APPS_REFRESH_INTERVAL,
     HOST_UNREACHABLE_ISSUE_THRESHOLD,
@@ -779,7 +783,8 @@ def test_paused_poll_skips_the_full_poll_and_keeps_the_data(
 ) -> None:
     stream = MagicMock(status="receiving")
     coordinator, sky_state = _paused_coordinator(device_state, stream)
-    asyncio.run(coordinator.async_set_stream_rendering(True))
+    coordinator.stream_state = stream
+    asyncio.run(coordinator.async_set_stream_active(True))
 
     result = asyncio.run(coordinator._async_update_data())
 
@@ -788,47 +793,46 @@ def test_paused_poll_skips_the_full_poll_and_keeps_the_data(
     coordinator.async_request_refresh.assert_not_awaited()  # type: ignore[attr-defined]
 
 
-def test_paused_poll_only_warns_when_the_stream_check_fails(
+def test_paused_poll_never_fetches_stream_status(
     device_state: DeviceState,
 ) -> None:
     coordinator, sky_state = _paused_coordinator(
         device_state, LaMetricConnectionError("busy")
     )
     coordinator.stream_state = MagicMock()
-    asyncio.run(coordinator.async_set_stream_rendering(True))
+    asyncio.run(coordinator.async_set_stream_active(True))
 
-    with patch(
-        "custom_components.lametric_hass_local.coordinator.LOGGER.warning"
-    ) as warning:
+    with patch.object(_FakeDevice, "stream_state", new_callable=PropertyMock) as status:
         assert asyncio.run(coordinator._async_update_data()) is sky_state
         assert asyncio.run(coordinator._async_update_data()) is sky_state
 
-    warning.assert_called_once()
+        asyncio.run(coordinator.async_refresh_stream_state())
+    status.assert_not_called()
     assert coordinator.stream_state is not None
 
 
-def test_paused_poll_warns_when_the_device_is_not_receiving(
+def test_paused_poll_ignores_stale_device_status(
     device_state: DeviceState,
 ) -> None:
     coordinator, _ = _paused_coordinator(device_state, MagicMock(status="stopped"))
-    asyncio.run(coordinator.async_set_stream_rendering(True))
+    asyncio.run(coordinator.async_set_stream_active(True))
 
     with patch(
         "custom_components.lametric_hass_local.coordinator.LOGGER.warning"
     ) as warning:
         asyncio.run(coordinator._async_update_data())
 
-    warning.assert_called_once()
+    warning.assert_not_called()
 
 
 def test_resuming_polling_requests_a_full_refresh(device_state: DeviceState) -> None:
     coordinator, _ = _paused_coordinator(device_state, MagicMock(status="receiving"))
-    asyncio.run(coordinator.async_set_stream_rendering(True))
-    asyncio.run(coordinator.async_set_stream_rendering(True))
-    asyncio.run(coordinator.async_set_stream_rendering(False))
-    asyncio.run(coordinator.async_set_stream_rendering(False))
+    asyncio.run(coordinator.async_set_stream_active(True))
+    asyncio.run(coordinator.async_set_stream_active(True))
+    asyncio.run(coordinator.async_set_stream_active(False))
+    asyncio.run(coordinator.async_set_stream_active(False))
 
-    assert not coordinator.stream_rendering
+    assert not coordinator.stream_active
     coordinator.async_request_refresh.assert_awaited_once()  # type: ignore[attr-defined]
 
 
@@ -839,7 +843,7 @@ def test_pausing_recovers_entities_after_a_poll_failed_during_stream_start(
     coordinator.last_update_success = False
     coordinator.async_set_updated_data = MagicMock()  # type: ignore[method-assign]
 
-    asyncio.run(coordinator.async_set_stream_rendering(True))
+    asyncio.run(coordinator.async_set_stream_active(True))
 
     coordinator.async_set_updated_data.assert_called_once_with(sky_state)
 
@@ -860,7 +864,7 @@ def test_refresh_stream_state_keeps_the_old_state_on_errors(
     assert coordinator.stream_state is fresh
 
 
-def test_a_receiving_device_is_treated_as_streaming_without_a_renderer(
+def test_receiving_status_does_not_override_the_local_stream_flag(
     device_state: DeviceState,
 ) -> None:
     coordinator, sky_state = _paused_coordinator(
@@ -868,21 +872,22 @@ def test_a_receiving_device_is_treated_as_streaming_without_a_renderer(
     )
     assert not coordinator.streaming
     asyncio.run(coordinator.async_refresh_stream_state())
-    assert coordinator.streaming
+    assert not coordinator.streaming
+    with pytest.raises(UpdateFailed):
+        asyncio.run(coordinator._async_update_data())
 
-    # The failing full poll is never made; only the stream is checked.
-    assert asyncio.run(coordinator._async_update_data()) is sky_state
 
-
-def test_first_fetch_of_a_new_coordinator_skips_the_rest_while_streaming(
+def test_receiving_status_does_not_pause_a_new_coordinator(
     device_state: DeviceState,
 ) -> None:
     sky_state = dc_replace(device_state, model=DeviceModels.SKY)
     private = _FakePrivateDevice(host="192.168.1.100")
-    private.get_autoupdate = AsyncMock()  # type: ignore[method-assign]
+    private.get_autoupdate = AsyncMock(  # type: ignore[method-assign]
+        return_value={"auto_update": {"enabled": True}}
+    )
     device = _FakeDevice(
         state=sky_state,
-        apps=cast(Any, RuntimeError("apps")),
+        apps={},
         stream_state=MagicMock(status="receiving"),
     )
     coordinator = _make_coordinator(device, private)
@@ -891,7 +896,7 @@ def test_first_fetch_of_a_new_coordinator_skips_the_rest_while_streaming(
     result = asyncio.run(coordinator._async_update_data())
 
     assert result == sky_state
-    private.get_autoupdate.assert_not_awaited()
+    private.get_autoupdate.assert_awaited_once()
     assert coordinator.apps == {}
 
 
@@ -907,7 +912,7 @@ def test_layout_and_masks_are_served_stale_while_streaming(
     coordinator._last_layout_refresh = -1_000_000.0
     coordinator._mask_catalog = {"1": ("Lines", "/x.svg")}
     coordinator._last_mask_refresh = -1_000_000.0
-    asyncio.run(coordinator.async_set_stream_rendering(True))
+    asyncio.run(coordinator.async_set_stream_active(True))
 
     assert asyncio.run(coordinator.async_get_sky_layout()) is layout
     assert asyncio.run(coordinator.async_get_sky_masks()) == [
@@ -917,7 +922,7 @@ def test_layout_and_masks_are_served_stale_while_streaming(
     private.get_panel_masks.assert_not_awaited()
 
 
-def test_a_recreated_coordinator_does_not_ask_a_streaming_device_for_its_state(
+def test_active_stream_uses_remembered_state_without_any_get(
     device_state: DeviceState,
 ) -> None:
     sky_state = dc_replace(device_state, model=DeviceModels.SKY)
@@ -933,6 +938,7 @@ def test_a_recreated_coordinator_does_not_ask_a_streaming_device_for_its_state(
     )
     second.hass.data = first.hass.data
     second.config_entry.entry_id = "entry-1"
+    asyncio.run(second.async_set_stream_active(True))
 
     assert asyncio.run(second._async_update_data()) == sky_state
     assert second.streaming
@@ -945,3 +951,95 @@ def test_a_recreated_coordinator_does_not_ask_a_streaming_device_for_its_state(
     idle.config_entry.entry_id = "entry-1"
     with pytest.raises(UpdateFailed):
         asyncio.run(idle._async_update_data())
+
+
+def test_library_start_and_frames_use_cached_metadata_without_gets() -> None:
+    from lametric import LaMetricDevice, StreamConfig
+
+    stream = MagicMock()
+    stream.port = 1234
+    stream.protocol = "LMSP"
+    stream.version.major = 1
+    stream.canvas.pixel.size.width = 1
+    stream.canvas.pixel.size.height = 1
+    device = StreamingDevice(host="192.0.2.1", api_key="key", is_streaming=lambda: True)
+    device.cached_stream_state = stream
+    config = StreamConfig.from_dict(
+        {"fill_type": "tile", "render_mode": "pixel", "post_process": {"type": "none"}}
+    )
+    session = "ab" * 16
+
+    async def run() -> None:
+        transport = MagicMock()
+        transport.is_closing.return_value = False
+        protocol = MagicMock(paused=False)
+        with (
+            patch.object(
+                LaMetricDevice,
+                "_handle_api_request",
+                new_callable=AsyncMock,
+                return_value={"success": {"data": {"session_id": session}}},
+            ) as request,
+            patch.object(
+                asyncio.get_running_loop(),
+                "create_datagram_endpoint",
+                new_callable=AsyncMock,
+                return_value=(transport, protocol),
+            ) as endpoint,
+        ):
+            assert await device.start_stream(config) == session
+            await device.send_stream_data(session, bytes(3))
+            await device.send_stream_data(session, bytes(3))
+            request.assert_awaited_once_with(
+                uri="/api/v2/device/stream/start", method="PUT", data=config.to_dict()
+            )
+            endpoint.assert_awaited_once()
+            assert transport.sendto.call_count == 2
+            await device.close()
+            transport.close.assert_called_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("endpoint", ["state", "private", "download"])
+def test_clients_block_uncached_gets_during_streams(endpoint: str) -> None:
+    session = MagicMock()
+    device = StreamingDevice(
+        host="192.0.2.1", api_key="key", session=session, is_streaming=lambda: True
+    )
+    private = StreamingPrivateDevice(
+        host="192.0.2.1", key="key", session=session, is_streaming=lambda: True
+    )
+    coro = (
+        device.state
+        if endpoint == "state"
+        else private.get_layout()
+        if endpoint == "private"
+        else private.download("http://192.0.2.1/image.svg")
+    )
+    with pytest.raises(HomeAssistantError, match="stop the stream"):
+        asyncio.run(coro)
+    session.request.assert_not_called()
+    session.get.assert_not_called()
+
+
+@pytest.mark.parametrize("resource", ["layout", "catalog", "image"])
+def test_streaming_rejects_uncached_layout_and_masks(
+    device_state: DeviceState, resource: str
+) -> None:
+    coordinator, _ = _paused_coordinator(device_state, None)
+    asyncio.run(coordinator.async_set_stream_active(True))
+    if resource == "image":
+        coordinator._mask_catalog = {"1": ("Lines", "/x.svg")}
+        coordinator._last_mask_refresh = 0.0
+    coro = (
+        coordinator.async_get_sky_layout()
+        if resource == "layout"
+        else coordinator.async_get_sky_masks()
+        if resource == "catalog"
+        else coordinator.async_get_sky_mask_image("1")
+    )
+    with pytest.raises(HomeAssistantError, match="stop the stream"):
+        asyncio.run(coro)
+    cast(AsyncMock, coordinator.private_device.get_layout).assert_not_awaited()
+    cast(AsyncMock, coordinator.private_device.get_panel_masks).assert_not_awaited()
