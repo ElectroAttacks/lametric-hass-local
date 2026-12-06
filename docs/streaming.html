@@ -26,6 +26,7 @@
                 <li><a href="streaming.html#light-attributes">Light attributes</a></li>
                 <li><a href="streaming.html#sky-layout">Layout and masks</a></li>
                 <li><a href="streaming.html#start-stream">start_stream</a></li>
+                <li><a href="streaming.html#renderer">Background renderer</a></li>
                 <li><a href="streaming.html#send-frames">send_stream_data</a></li>
                 <li><a href="streaming.html#stop-stream">stop_stream</a></li>
                 <li><a href="streaming.html#lmsp">LMSP protocol</a></li>
@@ -349,6 +350,86 @@ data:
             pixel_fill: 1.0
             fade_speed: 0.005
             pixel_base: 0.05</code></pre>
+
+                <h3 id="renderer">Background renderer</h3>
+                <p>Sending frames from an automation loop is limited by Home Assistant's service-call
+                    overhead (typically a few frames per second). Pass <code>renderer</code> to
+                    <code>start_stream</code> instead and the integration renders and sends frames itself at up
+                    to 30&nbsp;FPS until <code>stop_stream</code> is called. The renderer only does what it is
+                    told: it never reads entities or templates. Change its options at any time with
+                    <code>update_stream_renderer</code>; omitted options stay unchanged.</p>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Option</th>
+                            <th>Type</th>
+                            <th>Description</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>effect</code></td>
+                            <td>string</td>
+                            <td>Start only. Currently <code>gradient</code>.</td>
+                        </tr>
+                        <tr>
+                            <td><code>colors</code></td>
+                            <td>list of <code>[R, G, B]</code></td>
+                            <td>Gradient: at least two stops, blended with a spline. New colors are approached
+                                smoothly over <code>transition</code> seconds. Required at start.</td>
+                        </tr>
+                        <tr>
+                            <td><code>gradient_angle</code></td>
+                            <td>number</td>
+                            <td>Gradient direction in degrees (0&#8211;360), default 0.</td>
+                        </tr>
+                        <tr>
+                            <td><code>transition</code></td>
+                            <td>number</td>
+                            <td>Seconds to blend to changed colors (0&#8211;60), default 0.4.</td>
+                        </tr>
+                        <tr>
+                            <td><code>fps</code></td>
+                            <td>integer</td>
+                            <td>Target frame rate, 1&#8211;30, default 30. Frames are dropped, not delayed, if the
+                                system cannot keep up.</td>
+                        </tr>
+                        <tr>
+                            <td><code>clock</code>, <code>clock_color</code>, <code>mask</code></td>
+                            <td>boolean, <code>[R, G, B]</code>, string</td>
+                            <td>Same behavior as for <code>send_stream_data</code>. A mask selected in the
+                                Streaming mask entity applies at start unless <code>mask</code> is given.</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p>The gradient applies independent fading pixels (smooth, pixel_fill=1, fade_speed=0.005,
+                    pixel_base=0.05). In triangle mode it renders at twice the reported width and height so
+                    individual facets can be masked. Frames exceeding the UDP datagram size limit are
+                    rejected.</p>
+
+                <h3>Example: renderer with live updates</h3>
+                <pre><code>service: lametric_hass_local.start_stream
+target:
+  entity_id: light.lametric_sky_light
+data:
+  config:
+    canvas:
+      fill_type: scale
+      render_mode: triangle
+      post_process:
+        type: none
+  renderer:
+    effect: gradient
+    colors: [[255, 0, 0], [0, 0, 255]]
+    gradient_angle: 90
+    clock: true
+
+# later, e.g. from a state trigger:
+service: lametric_hass_local.update_stream_renderer
+target:
+  entity_id: light.lametric_sky_light
+data:
+  colors: "{{ colors }}"</code></pre>
             </section>
 
             <!-- send_stream_data -->
@@ -426,18 +507,6 @@ target:
 data:
   session_id: "{{ session_id }}"
   rgb_data: "[[255,0,0],[255,0,0],[0,255,0],[0,0,255],...]"</code></pre>
-
-                <h3>Native fading gradient</h3>
-                <p><code>lametric_hass_local.send_stream_gradient</code> renders and sends a frame without
-                    constructing the complete RGB canvas in an automation template. Supply
-                    <code>session_id</code>, at least two RGB triplets in <code>colors</code>, and
-                    <code>gradient_angle</code> in degrees (0&#8211;360). It applies independent fading
-                    pixels with the preset smooth=true, pixel_fill=1, fade_speed=0.005 and pixel_base=0.05.
-                    The optional <code>clock</code>, <code>clock_color</code> and <code>mask</code> fields
-                    have the same behavior as <code>send_stream_data</code>. Call it repeatedly while the
-                    stream is active; a new stream resets the fading phases. In triangle mode the action
-                    renders at twice the reported width and height so individual facets can be masked.
-                    It rejects frames exceeding the UDP datagram size limit.</p>
 
                 <div class="tip">
                     <strong>Automation tip</strong>

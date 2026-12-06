@@ -225,36 +225,6 @@
             "fields": {},
             "name": "Get SKY masks"
         },
-        "send_stream_gradient": {
-            "description": "Render and send a fading gradient using the active stream.",
-            "fields": {
-                "session_id": {
-                    "name": "Session ID",
-                    "description": "The session ID returned by start_stream."
-                },
-                "colors": {
-                    "name": "Colors",
-                    "description": "At least two RGB color triplets."
-                },
-                "gradient_angle": {
-                    "name": "Gradient angle",
-                    "description": "Gradient direction in degrees."
-                },
-                "clock": {
-                    "name": "Clock",
-                    "description": "Draw a clock over the frame."
-                },
-                "clock_color": {
-                    "name": "Clock color",
-                    "description": "Clock color; defaults to white."
-                },
-                "mask": {
-                    "name": "Mask",
-                    "description": "Mask ID, or -1 for none; triangle mode only."
-                }
-            },
-            "name": "Send stream gradient"
-        },
         "send_stream_data": {
             "description": "Push a frame of RGB pixel data to an active streaming session.",
             "fields": {
@@ -351,6 +321,10 @@
                 "config": {
                     "description": "Canvas and render settings for the pixel stream.",
                     "name": "Stream configuration"
+                },
+                "renderer": {
+                    "name": "Renderer",
+                    "description": "Render frames in the background at up to 30 FPS. Requires effect (gradient) plus the effect options and the options of update_stream_renderer. Change them later with update_stream_renderer; stop_stream also stops the renderer."
                 }
             },
             "name": "Start stream"
@@ -403,6 +377,40 @@
                 }
             },
             "name": "Update widget settings"
+        },
+        "update_stream_renderer": {
+            "name": "Update stream renderer",
+            "description": "Change options of the running background renderer. Omitted options stay unchanged.",
+            "fields": {
+                "colors": {
+                    "name": "Colors",
+                    "description": "At least two RGB color triplets to blend."
+                },
+                "gradient_angle": {
+                    "name": "Gradient angle",
+                    "description": "Gradient direction in degrees."
+                },
+                "transition": {
+                    "name": "Transition",
+                    "description": "Seconds to blend to new colors."
+                },
+                "fps": {
+                    "name": "Frame rate",
+                    "description": "Frames per second, 1-30."
+                },
+                "clock": {
+                    "name": "Clock",
+                    "description": "Draw a clock over the frame."
+                },
+                "clock_color": {
+                    "name": "Clock color",
+                    "description": "Clock color; defaults to white."
+                },
+                "mask": {
+                    "name": "Mask",
+                    "description": "Mask ID, or -1 for none; triangle mode only."
+                }
+            }
         }
     },
     "selector": {

@@ -152,17 +152,13 @@ _DIGITS = (
 )
 
 
-def render_clock(
-    rgb: bytes,
+def clock_intensities(
     width: int,
     height: int,
     layout: SkyLayout,
     now: datetime,
-    color: tuple[int, int, int],
-) -> bytes:
-    """Draw a LaMetric-style clock over one complete canvas frame."""
-    if len(rgb) != width * height * 3:
-        raise ValueError("Frame size does not match the stream canvas")
+) -> tuple[list[int], int]:
+    """Return the clock's alpha per pixel-layout cell and the cell size in pixels."""
     grid = layout.pixel
     if width % grid.width or height % grid.height:
         raise ValueError("Canvas does not align with the pixel layout")
@@ -221,6 +217,22 @@ def render_clock(
                         for x in range(x0, x0 + scale):
                             index = y * grid.width + x
                             intensities[index] = max(intensities[index], intensity)
+    return intensities, unit
+
+
+def render_clock(
+    rgb: bytes,
+    width: int,
+    height: int,
+    layout: SkyLayout,
+    now: datetime,
+    color: tuple[int, int, int],
+) -> bytes:
+    """Draw a LaMetric-style clock over one complete canvas frame."""
+    if len(rgb) != width * height * 3:
+        raise ValueError("Frame size does not match the stream canvas")
+    intensities, unit = clock_intensities(width, height, layout, now)
+    grid = layout.pixel
 
     output = bytearray(rgb)
     for y in range(height):

@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
-import socket
-import struct
 from collections.abc import Callable, Mapping
-from time import monotonic
 from typing import Any, cast
 
 import probatio as vol
@@ -18,8 +14,8 @@ from homeassistant.components.light import (
 )
 from homeassistant.components.light.const import ColorMode
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, SupportsResponse
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.core import HomeAssistant, SupportsResponse, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
     async_get_current_platform,
@@ -37,16 +33,20 @@ from .const import (
     CONF_STREAM_CLOCK_COLOR,
     CONF_STREAM_COLORS,
     CONF_STREAM_CONFIG,
+    CONF_STREAM_EFFECT,
+    CONF_STREAM_FPS,
     CONF_STREAM_GRADIENT_ANGLE,
     CONF_STREAM_MASK,
+    CONF_STREAM_RENDERER,
     CONF_STREAM_RGB_DATA,
     CONF_STREAM_SESSION_ID,
+    CONF_STREAM_TRANSITION,
     SERVICE_GET_SKY_LAYOUT,
     SERVICE_GET_SKY_MASKS,
     SERVICE_SEND_STREAM_DATA,
-    SERVICE_SEND_STREAM_GRADIENT,
     SERVICE_START_STREAM,
     SERVICE_STOP_STREAM,
+    SERVICE_UPDATE_STREAM_RENDERER,
     STREAM_MASK_NONE,
 )
 from .coordinator import (
@@ -55,12 +55,12 @@ from .coordinator import (
 )
 from .entity import LaMetricEntity, async_cleanup_stale_entities
 from .helpers import lametric_api_exception_handler
-from .sky_gradient import SkyGradient
+from .sky_gradient import GradientEffect
 from .sky_layout import render_clock
+from .sky_render import MAX_FPS, SkyEffect, SkyRenderer, check_frame_size
 
 BRIGHTNESS_SCALE = (1, 100)
-LMSP_HEADER = struct.Struct("<4sH16sBBBBHHHHH")
-MAX_UDP_PAYLOAD = 65507
+EFFECTS: dict[str, type[SkyEffect]] = {"gradient": GradientEffect}
 
 
 LIGHTS = [
@@ -178,6 +178,40 @@ def _coerce_gradient_angle(value: object) -> float:
     return angle
 
 
+def _coerce_transition(value: object) -> float:
+    """Validate a finite, non-negative transition time in seconds."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise vol.Invalid("transition must be a number")
+    seconds = float(value)
+    if not math.isfinite(seconds) or not 0 <= seconds <= 60:
+        raise vol.Invalid("transition must be between 0 and 60 seconds")
+    return seconds
+
+
+def _coerce_fps(value: object) -> int:
+    """Validate the renderer frame rate."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise vol.Invalid("fps must be an integer")
+    if not 1 <= value <= MAX_FPS:
+        raise vol.Invalid(f"fps must be between 1 and {MAX_FPS}")
+    return value
+
+
+# Options shared by the renderer of start_stream and update_stream_renderer.
+RENDERER_OPTIONS: dict[Any, Any] = {
+    vol.Optional(CONF_STREAM_FPS): _coerce_fps,
+    vol.Optional(CONF_STREAM_CLOCK): bool,
+    vol.Optional(CONF_STREAM_CLOCK_COLOR): _coerce_rgb_triplet,
+    vol.Optional(CONF_STREAM_MASK): str,
+    vol.Optional(CONF_STREAM_COLORS): _coerce_gradient_colors,
+    vol.Optional(CONF_STREAM_GRADIENT_ANGLE): _coerce_gradient_angle,
+    vol.Optional(CONF_STREAM_TRANSITION): _coerce_transition,
+}
+START_RENDERER_SCHEMA = vol.Schema(
+    {vol.Required(CONF_STREAM_EFFECT): vol.In(list(EFFECTS)), **RENDERER_OPTIONS}
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: LaMetricConfigEntry,
@@ -219,7 +253,10 @@ async def async_setup_entry(
     )
     platform.async_register_entity_service(
         SERVICE_START_STREAM,
-        {vol.Required(CONF_STREAM_CONFIG): _coerce_stream_config},
+        {
+            vol.Required(CONF_STREAM_CONFIG): _coerce_stream_config,
+            vol.Optional(CONF_STREAM_RENDERER): START_RENDERER_SCHEMA,
+        },
         "_async_start_stream",
         supports_response=SupportsResponse.OPTIONAL,
     )
@@ -241,16 +278,9 @@ async def async_setup_entry(
         "_async_send_stream_data",
     )
     platform.async_register_entity_service(
-        SERVICE_SEND_STREAM_GRADIENT,
-        {
-            vol.Required(CONF_STREAM_SESSION_ID): str,
-            vol.Required(CONF_STREAM_COLORS): _coerce_gradient_colors,
-            vol.Required(CONF_STREAM_GRADIENT_ANGLE): _coerce_gradient_angle,
-            vol.Optional(CONF_STREAM_CLOCK, default=False): bool,
-            vol.Optional(CONF_STREAM_CLOCK_COLOR): _coerce_rgb_triplet,
-            vol.Optional(CONF_STREAM_MASK): str,
-        },
-        "_async_send_stream_gradient",
+        SERVICE_UPDATE_STREAM_RENDERER,
+        RENDERER_OPTIONS,
+        "_async_update_stream_renderer",
     )
 
 
@@ -270,7 +300,8 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         self._attr_color_mode = ColorMode.BRIGHTNESS
         self._stream_session_id: str | None = None
         self._stream_render_mode: CanvasRenderMode | None = None
-        self._gradient: SkyGradient | None = None
+        self._renderer: SkyRenderer | None = None
+        self._renderer_effect_name: str | None = None
 
     def _brightness_scale(self) -> tuple[int, int]:
         """Return the brightness range currently enforced by the device."""
@@ -303,7 +334,16 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         if stream is None:
             return {}
 
+        renderer = (
+            {
+                "renderer_effect": self._renderer_effect_name,
+                "renderer_fps": self._renderer.fps,
+            }
+            if self._renderer is not None
+            else {}
+        )
         return {
+            **renderer,
             "stream_status": stream.status,
             "canvas_pixel": {
                 "height": stream.canvas.pixel.size.height,
@@ -357,8 +397,14 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             "API error while starting the pixel stream on LaMetric device at {host}."
         ),
     )
-    async def _async_start_stream(self, config: StreamConfig) -> dict[str, Any]:
-        """Start a pixel-streaming session (SKY only)."""
+    async def _async_start_stream(
+        self, config: StreamConfig, renderer: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Start a pixel-streaming session, optionally rendered in the background."""
+        prepared = None
+        if renderer is not None:
+            prepared = await self._async_prepare_renderer(config.render_mode, renderer)
+        await self._async_stop_renderer()
         session_id = await self.coordinator.device.start_stream(stream_config=config)
 
         if session_id is None:
@@ -372,10 +418,122 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
 
         self._stream_session_id = session_id
         self._stream_render_mode = config.render_mode
-        self._gradient = None
         await self.coordinator.async_request_refresh()
 
+        if prepared is not None:
+            try:
+                self._start_renderer(session_id, prepared)
+            except ValueError, ServiceValidationError:
+                await self.coordinator.device.stop_stream()
+                self._stream_session_id = None
+                self._stream_render_mode = None
+                await self.coordinator.async_request_refresh()
+                raise
+
         return {"success": True, "session_id": session_id}
+
+    def _canvas_size(self, render_mode: CanvasRenderMode | None) -> tuple[int, int]:
+        """Return the frame size streamed for a render mode."""
+        stream = self.coordinator.stream_state
+        if stream is None or render_mode is None:
+            raise ServiceValidationError("Stream canvas information is unavailable")
+        if render_mode == CanvasRenderMode.TRIANGLE:
+            size, scale = stream.canvas.triangle.size, 2
+        else:
+            size, scale = stream.canvas.pixel.size, 1
+        return size.width * scale, size.height * scale
+
+    async def _async_resolve_mask(
+        self,
+        mask: str | None,
+        render_mode: CanvasRenderMode | None,
+        size: tuple[int, int],
+        *,
+        use_selected: bool,
+    ) -> bytes | None:
+        """Rasterize the requested mask; the selected mask applies when allowed."""
+        if mask is None and use_selected and self.coordinator.selected_mask_id:
+            if render_mode == CanvasRenderMode.TRIANGLE:
+                mask = self.coordinator.selected_mask_id
+        if mask is None or mask == STREAM_MASK_NONE:
+            return None
+        if render_mode != CanvasRenderMode.TRIANGLE:
+            raise ServiceValidationError("Masks require triangle render mode")
+        layout = await self.coordinator.async_get_sky_layout()
+        return await self.coordinator.async_get_sky_mask(mask, layout, *size)
+
+    async def _async_prepare_renderer(
+        self, render_mode: CanvasRenderMode, options: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Validate renderer options and load everything it needs before streaming."""
+        options = dict(options)
+        clock = options.pop(CONF_STREAM_CLOCK, False)
+        clock_color = options.pop(CONF_STREAM_CLOCK_COLOR, None)
+        if clock_color is not None and not clock:
+            raise ServiceValidationError("clock_color requires clock to be enabled")
+        mask = options.pop(CONF_STREAM_MASK, None)
+        fps = options.pop(CONF_STREAM_FPS, MAX_FPS)
+        effect_name = options.pop(CONF_STREAM_EFFECT)
+        width, height = self._canvas_size(render_mode)
+        try:
+            check_frame_size(width, height)
+            effect = EFFECTS[effect_name](width, height, options)
+        except ValueError as error:
+            raise ServiceValidationError(str(error)) from error
+        layout = await self.coordinator.async_get_sky_layout() if clock else None
+        cells = await self._async_resolve_mask(
+            mask, render_mode, (width, height), use_selected=True
+        )
+        return {
+            "name": effect_name,
+            "effect": effect,
+            "fps": fps,
+            "clock": clock,
+            "clock_color": clock_color or (255, 255, 255),
+            "layout": layout,
+            "mask": cells,
+        }
+
+    def _start_renderer(self, session_id: str, prepared: dict[str, Any]) -> None:
+        """Create and start the background renderer for a freshly started stream."""
+        stream = self.coordinator.stream_state
+        if stream is None:
+            raise ServiceValidationError("Stream canvas information is unavailable")
+        prepared = dict(prepared)
+        name = prepared.pop("name")
+        try:
+            renderer = SkyRenderer(
+                self.hass,
+                host=self.coordinator.device.host,
+                port=stream.port,
+                protocol=stream.protocol,
+                version=int(str(stream.version.major)),
+                session_id=session_id,
+                on_stopped=self._renderer_stopped,
+                **prepared,
+            )
+        except ValueError as error:
+            raise ServiceValidationError(str(error)) from error
+        renderer.async_start()
+        self._renderer = renderer
+        self._renderer_effect_name = name
+
+    @callback
+    def _renderer_stopped(self) -> None:
+        """Forget a renderer that ended on its own."""
+        self._renderer = None
+        self.async_write_ha_state()
+
+    async def _async_stop_renderer(self) -> None:
+        """Stop the background renderer, if any."""
+        renderer, self._renderer = self._renderer, None
+        if renderer is not None:
+            await renderer.async_stop()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop rendering when the entity goes away."""
+        await self._async_stop_renderer()
+        await super().async_will_remove_from_hass()
 
     @lametric_api_exception_handler(
         connection_error_message=(
@@ -388,82 +546,48 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
     )
     async def _async_stop_stream(self) -> None:
         """Stop an active pixel-streaming session (SKY only)."""
+        await self._async_stop_renderer()
         await self.coordinator.device.stop_stream()
         self._stream_session_id = None
         self._stream_render_mode = None
-        self._gradient = None
 
         await self.coordinator.async_request_refresh()
 
-    @lametric_api_exception_handler
-    async def _async_send_stream_gradient(
-        self,
-        session_id: str,
-        colors: list[tuple[int, int, int]],
-        gradient_angle: float,
-        clock: bool = False,
-        clock_color: tuple[int, int, int] | None = None,
-        mask: str | None = None,
-    ) -> None:
-        """Render and send a fading gradient for the active stream."""
-        if session_id != self._stream_session_id or self._stream_render_mode is None:
+    async def _async_update_stream_renderer(self, **options: Any) -> None:
+        """Change options of the running renderer; omitted options stay as they are."""
+        renderer = self._renderer
+        if renderer is None or not renderer.running:
+            raise ServiceValidationError("No renderer is running on this stream")
+        clock = options.pop(CONF_STREAM_CLOCK, None)
+        clock_color = options.pop(CONF_STREAM_CLOCK_COLOR, None)
+        mask = options.pop(CONF_STREAM_MASK, None)
+        fps = options.pop(CONF_STREAM_FPS, None)
+        if clock_color is not None and not (renderer.clock if clock is None else clock):
+            raise ServiceValidationError("clock_color requires clock to be enabled")
+        if unsupported := set(options) - renderer.effect.OPTIONS:
             raise ServiceValidationError(
-                "Rendering requires a stream started by this integration"
+                f"Unsupported options for this effect: {', '.join(sorted(unsupported))}"
             )
-        stream = self.coordinator.stream_state
-        if stream is None:
-            raise ServiceValidationError("Stream canvas information is unavailable")
-        canvas = (
-            stream.canvas.triangle
-            if self._stream_render_mode == CanvasRenderMode.TRIANGLE
-            else stream.canvas.pixel
-        )
-        scale = 2 if self._stream_render_mode == CanvasRenderMode.TRIANGLE else 1
-        width, height = canvas.size.width * scale, canvas.size.height * scale
-        if width * height * 3 + LMSP_HEADER.size > MAX_UDP_PAYLOAD:
-            raise ServiceValidationError("Gradient frame exceeds the UDP size limit")
-        if self._gradient is None or (
-            self._gradient.width != width or self._gradient.height != height
-        ):
-            try:
-                self._gradient = SkyGradient(width, height)
-            except ValueError as error:
-                raise ServiceValidationError(str(error)) from error
-        frame = self._gradient.render(colors, gradient_angle, monotonic())
-        frame = await self._async_apply_stream_overlays(
-            session_id, frame, clock, clock_color, mask, (width, height)
+        layout = await self.coordinator.async_get_sky_layout() if clock else None
+        cells = (
+            await self._async_resolve_mask(
+                mask, self._stream_render_mode, renderer.size, use_selected=False
+            )
+            if mask is not None
+            else None
         )
         try:
-            session = bytes.fromhex(session_id)
-        except ValueError as error:
-            raise ServiceValidationError("Invalid stream session ID") from error
-        if len(session) != 16:
-            raise ServiceValidationError("Invalid stream session ID")
-        packet = (
-            LMSP_HEADER.pack(
-                stream.protocol.encode().ljust(4, b"\0")[:4],
-                int(str(stream.version.major)),
-                session,
-                0,
-                0,
-                1,
-                0,
-                0,
-                0,
-                width,
-                height,
-                len(frame),
-            )
-            + frame
-        )
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                sock.setblocking(False)
-                await asyncio.get_running_loop().sock_sendto(
-                    sock, packet, (self.coordinator.device.host, stream.port)
+            if mask is not None:
+                renderer.set_mask(cells)
+            if clock is not None or clock_color is not None:
+                renderer.set_clock(
+                    renderer.clock if clock is None else clock, clock_color, layout
                 )
-        except OSError as error:
-            raise HomeAssistantError("Failed to send SKY gradient frame") from error
+            if fps is not None:
+                renderer.fps = fps
+            renderer.effect.update(options)
+        except ValueError as error:
+            raise ServiceValidationError(str(error)) from error
 
     @lametric_api_exception_handler(
         connection_error_message=(
@@ -498,7 +622,6 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         clock: bool,
         clock_color: tuple[int, int, int] | None,
         mask: str | None,
-        dimensions: tuple[int, int] | None = None,
     ) -> bytes:
         """Apply the selected mask and clock to one complete frame."""
         if clock_color is not None and not clock:
@@ -537,7 +660,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 else stream.canvas.pixel
             )
             layout = await self.coordinator.async_get_sky_layout()
-            width, height = dimensions or (canvas.size.width, canvas.size.height)
+            width, height = canvas.size.width, canvas.size.height
             if len(rgb_data) != width * height * 3:
                 raise ServiceValidationError(
                     "Frame size does not match the stream canvas"

@@ -1,0 +1,250 @@
+"""Background renderer that streams effect frames to a SKY at a steady rate."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import struct
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from time import monotonic
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+from PIL import Image, ImageChops
+
+from .const import LOGGER
+from .sky_layout import SkyLayout, clock_intensities
+
+LMSP_HEADER = struct.Struct("<4sH16sBBBBHHHHH")
+MAX_UDP_PAYLOAD = 65507
+MAX_FPS = 30
+MAX_SEND_FAILURES = 30
+
+
+def check_frame_size(width: int, height: int) -> None:
+    """Reject canvases whose frame does not fit one UDP packet."""
+    if width * height * 3 + LMSP_HEADER.size > MAX_UDP_PAYLOAD:
+        raise ValueError("Frame exceeds the UDP size limit")
+
+
+class SkyEffect(ABC):
+    """Produce complete RGB frames for one canvas from a set of options."""
+
+    OPTIONS: frozenset[str] = frozenset()
+
+    def __init__(self, width: int, height: int, options: Mapping[str, Any]) -> None:
+        """Bind the effect to a canvas and apply its initial options."""
+        self.width = width
+        self.height = height
+        self._apply(options, initial=True)
+
+    def update(self, options: Mapping[str, Any]) -> None:
+        """Merge changed options into the running effect."""
+        self._apply(options, initial=False)
+
+    def _apply(self, options: Mapping[str, Any], *, initial: bool) -> None:
+        unknown = set(options) - self.OPTIONS
+        if unknown:
+            raise ValueError(
+                f"Unsupported options for this effect: {', '.join(sorted(unknown))}"
+            )
+        self.configure(options, initial=initial)
+
+    @abstractmethod
+    def configure(self, options: Mapping[str, Any], *, initial: bool) -> None:
+        """Validate and store options; raise ValueError if they are unusable."""
+
+    @abstractmethod
+    def render(self, now: float) -> Image.Image:
+        """Render the frame for a monotonic timestamp as an RGB image."""
+
+
+class SkyRenderer:
+    """Send frames of one effect over UDP with a fixed deadline-based cadence."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        *,
+        effect: SkyEffect,
+        host: str,
+        port: int,
+        protocol: str,
+        version: int,
+        session_id: str,
+        fps: int,
+        layout: SkyLayout | None = None,
+        clock: bool = False,
+        clock_color: tuple[int, int, int] = (255, 255, 255),
+        mask: bytes | None = None,
+        on_stopped: Callable[[], None] | None = None,
+    ) -> None:
+        """Prepare the packet header and overlays; call async_start to run."""
+        session = bytes.fromhex(session_id)
+        if len(session) != 16:
+            raise ValueError("Invalid stream session ID")
+        self._hass = hass
+        self._effect = effect
+        self._address = (host, port)
+        self._size = (effect.width, effect.height)
+        check_frame_size(effect.width, effect.height)
+        length = effect.width * effect.height * 3
+        self._header = LMSP_HEADER.pack(
+            protocol.encode().ljust(4, b"\0")[:4],
+            version,
+            session,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            effect.width,
+            effect.height,
+            length,
+        )
+        self.fps = fps
+        self._layout = layout
+        self._clock = clock
+        self._clock_color = clock_color
+        self._clock_solid: Image.Image | None = None
+        self._clock_key: tuple[int, ...] | None = None
+        self._clock_alpha: Image.Image | None = None
+        self._mask: Image.Image | None = None
+        self.set_mask(mask)
+        self._on_stopped = on_stopped
+        self._task: asyncio.Task[None] | None = None
+        self._socket: socket.socket | None = None
+
+    @property
+    def effect(self) -> SkyEffect:
+        """Return the running effect."""
+        return self._effect
+
+    @property
+    def running(self) -> bool:
+        """Return whether frames are currently being sent."""
+        return self._task is not None and not self._task.done()
+
+    def set_mask(self, cells: bytes | None) -> None:
+        """Select the mask applied to every frame, or remove it."""
+        if cells is None:
+            self._mask = None
+            return
+        if len(cells) != self._size[0] * self._size[1]:
+            raise ValueError("Mask size does not match the stream canvas")
+        image = Image.frombytes("L", self._size, cells.translate(_MASK_TABLE))
+        self._mask = Image.merge("RGB", (image, image, image))
+
+    @property
+    def clock(self) -> bool:
+        """Return whether the clock overlay is enabled."""
+        return self._clock
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """Return the frame size in pixels."""
+        return self._size
+
+    def set_clock(
+        self,
+        clock: bool,
+        color: tuple[int, int, int] | None = None,
+        layout: SkyLayout | None = None,
+    ) -> None:
+        """Enable or disable the clock overlay and optionally recolor it."""
+        if layout is not None:
+            self._layout = layout
+        if clock and self._layout is None:
+            raise ValueError("The clock requires the SKY layout")
+        self._clock = clock
+        if color is not None and color != self._clock_color:
+            self._clock_color = color
+            self._clock_solid = None
+
+    def render(self, now: float) -> bytes:
+        """Render one complete frame including mask and clock."""
+        frame = self._effect.render(now)
+        if self._mask is not None:
+            frame = ImageChops.multiply(frame, self._mask)
+        if self._clock:
+            frame = self._apply_clock(frame, dt_util.now())
+        return frame.tobytes()
+
+    def _apply_clock(self, frame: Image.Image, now: datetime) -> Image.Image:
+        assert self._layout is not None
+        width, height = self._size
+        intensities, unit = clock_intensities(width, height, self._layout, now)
+        key = tuple(intensities)
+        if key != self._clock_key or self._clock_alpha is None:
+            grid = self._layout.pixel
+            cells = Image.frombytes("L", (grid.width, grid.height), bytes(intensities))
+            self._clock_alpha = cells.resize(self._size, Image.Resampling.NEAREST)
+            self._clock_key = key
+        if self._clock_solid is None:
+            self._clock_solid = Image.new("RGB", self._size, self._clock_color)
+        return Image.composite(self._clock_solid, frame, self._clock_alpha)
+
+    def async_start(self) -> None:
+        """Open the socket and start the background task."""
+        if self.running:
+            return
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setblocking(False)
+        self._socket = sock
+        self._task = self._hass.async_create_background_task(
+            self._run(sock), "lametric_hass_local sky renderer"
+        )
+
+    async def async_stop(self) -> None:
+        """Stop sending frames and release the socket."""
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._close()
+
+    def _close(self) -> None:
+        if self._socket is not None:
+            self._socket.close()
+            self._socket = None
+
+    async def _run(self, sock: socket.socket) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time()
+        failures = 0
+        try:
+            while True:
+                try:
+                    packet = self._header + self.render(monotonic())
+                    await loop.sock_sendto(sock, packet, self._address)
+                    failures = 0
+                except OSError as error:
+                    failures += 1
+                    if failures == 1:
+                        LOGGER.warning("Failed to send SKY frame: %s", error)
+                    if failures >= MAX_SEND_FAILURES:
+                        raise HomeAssistantError(
+                            "Stopped the SKY renderer after repeated send failures"
+                        ) from error
+                deadline += 1 / self.fps
+                delay = deadline - loop.time()
+                if delay < 0:
+                    # Behind schedule: drop frames instead of drifting further.
+                    deadline = loop.time()
+                    delay = 0
+                await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("The SKY renderer stopped unexpectedly")
+            self._close()
+            if self._on_stopped is not None:
+                self._on_stopped()
+
+
+_MASK_TABLE = bytes(255 if value else 0 for value in range(256))

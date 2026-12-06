@@ -140,6 +140,20 @@ start_stream:
         }"
       selector:
         object:
+    renderer:
+      required: false
+      example: "
+        {
+          'effect': 'gradient',
+          'colors': [[255, 0, 0], [0, 255, 0], [0, 0, 255]],
+          'gradient_angle': 90,
+          'transition': 0.4,
+          'fps': 30,
+          'clock': true,
+          'mask': '1'
+        }"
+      selector:
+        object:
 stop_stream:
   target:
     entity:
@@ -183,30 +197,40 @@ send_stream_data:
       required: false
       selector:
         text:
-send_stream_gradient:
+update_stream_renderer:
   target:
     entity:
       integration: lametric_hass_local
       domain: light
   fields:
-    session_id:
-      required: true
-      selector:
-        text:
     colors:
-      required: true
+      required: false
       example: "[[255,0,0],[0,255,0],[0,0,255]]"
       selector:
         object:
     gradient_angle:
-      required: true
+      required: false
       selector:
         number:
           min: 0
           max: 360
+    transition:
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.1
+          unit_of_measurement: s
+    fps:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 30
+          mode: box
     clock:
       required: false
-      default: false
       selector:
         boolean:
     clock_color:

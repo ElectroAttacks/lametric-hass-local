@@ -225,36 +225,6 @@
             "fields": {},
             "name": "SKY-Masken abrufen"
         },
-        "send_stream_gradient": {
-            "description": "Einen animierten Farbverlauf f\u00fcr den aktiven Stream rendern und senden.",
-            "fields": {
-                "session_id": {
-                    "name": "Sitzungs-ID",
-                    "description": "Die von start_stream zur\u00fcckgegebene Sitzungs-ID."
-                },
-                "colors": {
-                    "name": "Farben",
-                    "description": "Mindestens zwei RGB-Farbtripel."
-                },
-                "gradient_angle": {
-                    "name": "Verlaufswinkel",
-                    "description": "Richtung des Farbverlaufs in Grad."
-                },
-                "clock": {
-                    "name": "Uhr",
-                    "description": "Eine Uhr \u00fcber dem Bild anzeigen."
-                },
-                "clock_color": {
-                    "name": "Uhrfarbe",
-                    "description": "Farbe der Uhr; standardm\u00e4\u00dfig wei\u00df."
-                },
-                "mask": {
-                    "name": "Maske",
-                    "description": "Masken-ID oder -1 f\u00fcr keine; nur im Dreieckmodus."
-                }
-            },
-            "name": "Stream-Farbverlauf senden"
-        },
         "send_stream_data": {
             "description": "Sendet einen RGB-Pixel-Datenframe an eine aktive Streaming-Sitzung.",
             "fields": {
@@ -351,6 +321,10 @@
                 "config": {
                     "description": "Canvas- und Rendereinstellungen f\u00fcr den Pixel-Stream.",
                     "name": "Stream-Konfiguration"
+                },
+                "renderer": {
+                    "name": "Renderer",
+                    "description": "Rendert Bilder im Hintergrund mit bis zu 30 FPS. Erfordert effect (gradient) sowie die Effektoptionen und die Optionen von update_stream_renderer. \u00c4nderungen sp\u00e4ter mit update_stream_renderer; stop_stream beendet auch den Renderer."
                 }
             },
             "name": "Stream starten"
@@ -403,6 +377,40 @@
                 }
             },
             "name": "Widget-Einstellungen aktualisieren"
+        },
+        "update_stream_renderer": {
+            "name": "Stream-Renderer aktualisieren",
+            "description": "\u00c4ndert Optionen des laufenden Hintergrund-Renderers. Nicht angegebene Optionen bleiben unver\u00e4ndert.",
+            "fields": {
+                "colors": {
+                    "name": "Farben",
+                    "description": "Mindestens zwei RGB-Farbtripel, zwischen denen \u00fcberblendet wird."
+                },
+                "gradient_angle": {
+                    "name": "Verlaufswinkel",
+                    "description": "Richtung des Farbverlaufs in Grad."
+                },
+                "transition": {
+                    "name": "\u00dcbergang",
+                    "description": "Sekunden, um zu neuen Farben \u00fcberzublenden."
+                },
+                "fps": {
+                    "name": "Bildrate",
+                    "description": "Bilder pro Sekunde, 1-30."
+                },
+                "clock": {
+                    "name": "Uhr",
+                    "description": "Eine Uhr \u00fcber dem Bild anzeigen."
+                },
+                "clock_color": {
+                    "name": "Uhrfarbe",
+                    "description": "Farbe der Uhr; standardm\u00e4\u00dfig wei\u00df."
+                },
+                "mask": {
+                    "name": "Maske",
+                    "description": "Masken-ID oder -1 f\u00fcr keine; nur im Dreieckmodus."
+                }
+            }
         }
     },
     "selector": {
