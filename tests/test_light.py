@@ -937,3 +937,20 @@ def test_failing_start_stream_resumes_polling() -> None:
     assert coordinator.async_set_stream_polling_paused.await_args_list[-1] == call(
         False
     )
+
+
+def test_renderer_that_cannot_render_fails_the_start_with_a_message() -> None:
+    entity, coordinator = _stream_entity()
+    with _patched_renderer() as renderer:
+        renderer.return_value.async_start.side_effect = ValueError(
+            "Cannot render the first frame: boom"
+        )
+        with pytest.raises(ServiceValidationError, match="first frame"):
+            asyncio.run(
+                entity._async_start_stream(_triangle_config(), _renderer_options())
+            )
+    assert entity._renderer is None
+    coordinator.device.stop_stream.assert_awaited_once()
+    assert coordinator.async_set_stream_polling_paused.await_args_list[-1] == call(
+        False
+    )

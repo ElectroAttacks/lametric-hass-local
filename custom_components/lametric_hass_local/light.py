@@ -363,7 +363,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
 
         renderer = (
             {"renderer_effect": self._renderer_effect_name}
-            if self._renderer is not None
+            if self._renderer is not None and self._renderer.running
             else {}
         )
         return {
@@ -553,9 +553,17 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             )
         except ValueError as error:
             raise ServiceValidationError(str(error)) from error
-        await renderer.async_start()
+        # Register first: the renderer may report that it stopped while starting.
         self._renderer = renderer
         self._renderer_effect_name = name
+        try:
+            await renderer.async_start()
+        except ValueError as error:
+            self._renderer = None
+            raise ServiceValidationError(str(error)) from error
+        except HomeAssistantError:
+            self._renderer = None
+            raise
 
     @callback
     def _renderer_stopped(self) -> None:

@@ -444,3 +444,48 @@ def test_gradient_blends_into_a_moving_scene_target() -> None:
         effect.render(100.5)
         # Halfway through the 1 s blend from black to the (still red) scene.
         assert effect._shown[0] == pytest.approx((128.0, 0.0, 0.0), abs=1)
+
+
+def test_renderer_refuses_to_start_when_the_first_frame_cannot_be_rendered() -> None:
+    layout = parse_layout(_layout({"x": 0, "y": 0, "width": 8, "height": 8}))
+    # 100 is not a multiple of the pixel grid, so the clock cannot be drawn.
+    effect = GradientEffect(100, 100, {"colors": [(1, 1, 1), (2, 2, 2)]})
+    renderer = _renderer(effect, layout=layout, clock=True)
+
+    async def run() -> None:
+        with pytest.raises(ValueError, match="first frame"):
+            await renderer.async_start()
+        assert not renderer.running
+
+    asyncio.run(run())
+
+
+def test_renderer_survives_a_frame_that_fails_to_render() -> None:
+    sent: list[bytes] = []
+    calls = {"count": 0}
+
+    async def run() -> None:
+        sock = MagicMock()
+        sock.send.side_effect = sent.append
+        renderer = _renderer(_effect(), fps=30)
+        render = renderer.render
+
+        def flaky(now: float) -> bytes:
+            calls["count"] += 1
+            if calls["count"] == 3:
+                raise RuntimeError("boom")
+            return render(now)
+
+        renderer.render = flaky  # type: ignore[method-assign]
+        with (
+            _network(asyncio.get_running_loop(), sock),
+            patch("custom_components.lametric_hass_local.sky_render.LOGGER") as log,
+        ):
+            await renderer.async_start()
+            await asyncio.sleep(0.3)
+            assert renderer.running
+            await renderer.async_stop()
+            log.exception.assert_called_once()
+
+    asyncio.run(run())
+    assert len(sent) >= 4
