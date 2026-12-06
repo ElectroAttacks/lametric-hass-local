@@ -161,6 +161,19 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         self._stream_check_failed = False
         if not paused:
             await self.async_request_refresh()
+        elif not self.last_update_success and self.data is not None:
+            # A poll that failed while the stream started must not keep the
+            # entities unavailable until the next check.
+            self.async_set_updated_data(self.data)
+
+    async def async_refresh_stream_state(self) -> None:
+        """Refresh the stream state without failing; keep the old one on errors."""
+        try:
+            self.stream_state = await self.device.stream_state
+        except (LaMetricApiError, TimeoutError, aiohttp.ClientError) as error:
+            LOGGER.debug(
+                "Failed to refresh stream state for %s: %s", self.device.host, error
+            )
 
     async def _async_check_stream(self) -> None:
         """Check the stream while polling is paused; never fail the coordinator."""

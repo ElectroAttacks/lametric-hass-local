@@ -428,10 +428,21 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         prepared = None
         if renderer is not None:
             prepared = await self._async_prepare_renderer(config.render_mode, renderer)
-        await self._async_stop_renderer()
-        session_id = await self.coordinator.device.start_stream(stream_config=config)
+        await self._async_stop_renderer(resume=False)
+        # Pause before the device switches to streaming: a poll in that moment
+        # would time out and mark the entities unavailable.
+        if prepared is not None:
+            await self.coordinator.async_set_stream_polling_paused(True)
+        try:
+            session_id = await self.coordinator.device.start_stream(
+                stream_config=config
+            )
+        except Exception:
+            await self.coordinator.async_set_stream_polling_paused(False)
+            raise
 
         if session_id is None:
+            await self.coordinator.async_set_stream_polling_paused(False)
             return {
                 "success": False,
                 "message": (
@@ -442,17 +453,21 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
 
         self._stream_session_id = session_id
         self._stream_render_mode = config.render_mode
-        await self.coordinator.async_request_refresh()
 
-        if prepared is not None:
-            try:
-                await self._start_renderer(session_id, prepared)
-            except ValueError, HomeAssistantError:
-                await self.coordinator.device.stop_stream()
-                self._stream_session_id = None
-                self._stream_render_mode = None
-                await self.coordinator.async_request_refresh()
-                raise
+        if prepared is None:
+            await self.coordinator.async_set_stream_polling_paused(False)
+            await self.coordinator.async_request_refresh()
+            return {"success": True, "session_id": session_id}
+
+        try:
+            await self.coordinator.async_refresh_stream_state()
+            await self._start_renderer(session_id, prepared)
+        except ValueError, HomeAssistantError:
+            await self.coordinator.device.stop_stream()
+            self._stream_session_id = None
+            self._stream_render_mode = None
+            await self.coordinator.async_set_stream_polling_paused(False)
+            raise
 
         return {"success": True, "session_id": session_id}
 
@@ -541,8 +556,6 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         await renderer.async_start()
         self._renderer = renderer
         self._renderer_effect_name = name
-        # The device answers its HTTP API too slowly while it receives frames.
-        await self.coordinator.async_set_stream_polling_paused(True)
 
     @callback
     def _renderer_stopped(self) -> None:

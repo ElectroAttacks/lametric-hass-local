@@ -64,6 +64,7 @@ def _build_sky_coordinator() -> MagicMock:
     coordinator.data = _build_device_state(model=DeviceModels.SKY)
     coordinator.stream_state = None
     coordinator.async_set_stream_polling_paused = AsyncMock()
+    coordinator.async_refresh_stream_state = AsyncMock()
     coordinator.selected_mask_id = None
     coordinator.last_update_success = True
     coordinator.device.host = "192.168.1.100"
@@ -474,6 +475,9 @@ def test_start_stream_with_renderer_runs_and_stop_stream_stops_it() -> None:
         assert attributes["renderer_effect"] == "gradient"
         assert not [key for key in attributes if "fps" in key]
         coordinator.async_set_stream_polling_paused.assert_awaited_once_with(True)
+        # Polling is paused before the stream starts and no poll runs after it.
+        assert coordinator.method_calls[0] == call.async_set_stream_polling_paused(True)
+        coordinator.async_request_refresh.assert_not_awaited()
 
         renderer.return_value.async_stop = AsyncMock()
         asyncio.run(entity._async_stop_stream())
@@ -618,7 +622,10 @@ def test_unreachable_device_stops_the_stream_again() -> None:
     coordinator.device.stop_stream.assert_awaited_once()
     assert entity._stream_session_id is None
     assert entity._renderer is None
-    coordinator.async_set_stream_polling_paused.assert_not_awaited()
+    assert coordinator.async_set_stream_polling_paused.await_args_list == [
+        call(True),
+        call(False),
+    ]
 
 
 def test_failed_renderer_start_stops_the_stream() -> None:
@@ -882,3 +889,51 @@ def test_send_stream_data_uses_custom_api_error_message() -> None:
         asyncio.run(entity._async_send_stream_data("session-123", bytes([1, 2, 3])))
 
     coordinator.async_update_listeners.assert_not_called()
+
+
+def test_restarting_a_renderer_never_resumes_polling_in_between() -> None:
+    entity, coordinator = _stream_entity()
+    with _patched_renderer() as renderer:
+        renderer.return_value.async_stop = AsyncMock()
+        asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
+        asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
+    renderer.return_value.async_stop.assert_awaited_once()
+    assert coordinator.async_set_stream_polling_paused.await_args_list == [
+        call(True),
+        call(True),
+    ]
+
+
+def test_start_stream_without_renderer_resumes_polling_of_a_replaced_one() -> None:
+    entity, coordinator = _stream_entity()
+    with _patched_renderer() as renderer:
+        renderer.return_value.async_stop = AsyncMock()
+        asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
+        asyncio.run(entity._async_start_stream(_triangle_config()))
+    assert coordinator.async_set_stream_polling_paused.await_args_list[-1] == call(
+        False
+    )
+    coordinator.async_request_refresh.assert_awaited_once()
+
+
+def test_failing_start_stream_resumes_polling() -> None:
+    entity, coordinator = _stream_entity()
+    coordinator.device.start_stream = AsyncMock(
+        side_effect=LaMetricConnectionError("offline")
+    )
+    with _patched_renderer(), pytest.raises(HomeAssistantError):
+        asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
+    assert coordinator.async_set_stream_polling_paused.await_args_list == [
+        call(True),
+        call(False),
+    ]
+    coordinator.device.start_stream = AsyncMock(return_value=None)
+    coordinator.async_set_stream_polling_paused.reset_mock()
+    with _patched_renderer():
+        result = asyncio.run(
+            entity._async_start_stream(_triangle_config(), _renderer_options())
+        )
+    assert result["success"] is False
+    assert coordinator.async_set_stream_polling_paused.await_args_list[-1] == call(
+        False
+    )

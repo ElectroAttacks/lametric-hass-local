@@ -830,3 +830,31 @@ def test_resuming_polling_requests_a_full_refresh(device_state: DeviceState) -> 
 
     assert not coordinator.stream_polling_paused
     coordinator.async_request_refresh.assert_awaited_once()  # type: ignore[attr-defined]
+
+
+def test_pausing_recovers_entities_after_a_poll_failed_during_stream_start(
+    device_state: DeviceState,
+) -> None:
+    coordinator, sky_state = _paused_coordinator(device_state, MagicMock())
+    coordinator.last_update_success = False
+    coordinator.async_set_updated_data = MagicMock()  # type: ignore[method-assign]
+
+    asyncio.run(coordinator.async_set_stream_polling_paused(True))
+
+    coordinator.async_set_updated_data.assert_called_once_with(sky_state)
+
+
+def test_refresh_stream_state_keeps_the_old_state_on_errors(
+    device_state: DeviceState,
+) -> None:
+    old = MagicMock()
+    coordinator, _ = _paused_coordinator(device_state, LaMetricConnectionError("busy"))
+    coordinator.stream_state = old
+
+    asyncio.run(coordinator.async_refresh_stream_state())
+
+    assert coordinator.stream_state is old
+    fresh = MagicMock()
+    coordinator, _ = _paused_coordinator(device_state, fresh)
+    asyncio.run(coordinator.async_refresh_stream_state())
+    assert coordinator.stream_state is fresh
