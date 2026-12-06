@@ -46,6 +46,15 @@ from .sky_mask import rasterize_mask
 
 type LaMetricConfigEntry = ConfigEntry[LaMetricCoordinator]
 
+# The last device state of every entry. It outlives a coordinator, so that a
+# recreated one does not have to ask a device that is streaming for its state.
+STATE_CACHE_KEY = f"{DOMAIN}_state_cache"
+
+
+def forget_cached_state(hass: HomeAssistant, entry_id: str) -> None:
+    """Drop the remembered device state of a removed entry."""
+    hass.data.get(STATE_CACHE_KEY, {}).pop(entry_id, None)
+
 
 def sky_mask_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, str | None]]:
     """Create the per-entry store for the streaming mask choice."""
@@ -161,9 +170,17 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             await self._async_check_stream()
             return self.data
 
+        if self.data is None and (cached := self._cached_state) is not None:
+            # A recreated coordinator, for example after a reload, must not start
+            # by asking a device that is streaming for its state.
+            await self.async_refresh_stream_state()
+            if self.streaming:
+                return cached
+
         started = monotonic()
         device_state = await self._async_fetch_device_state()
         LOGGER.debug("Polled %s in %.2f s", self.device.host, monotonic() - started)
+        self._cache_state(device_state)
         await self._async_refresh_stream_state(device_state)
         if self.streaming:
             return device_state
@@ -172,6 +189,17 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         await self._async_refresh_private_data_if_needed(device_state)
 
         return device_state
+
+    @property
+    def _cached_state(self) -> DeviceState | None:
+        """Return the remembered state, but only for a device that can stream."""
+        state = self.hass.data.get(STATE_CACHE_KEY, {}).get(self.config_entry.entry_id)
+        return state if state is not None and state.model == DeviceModels.SKY else None
+
+    def _cache_state(self, state: DeviceState) -> None:
+        self.hass.data.setdefault(STATE_CACHE_KEY, {})[self.config_entry.entry_id] = (
+            state
+        )
 
     async def async_set_stream_rendering(self, rendering: bool) -> None:
         """Tell the coordinator that a renderer of this integration (de)activates.

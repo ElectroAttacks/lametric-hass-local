@@ -184,6 +184,25 @@ def test_dhcp_updates_existing_entry_and_aborts() -> None:
     cast(Any, flow.hass.async_create_task).assert_called_once()
 
 
+def test_dhcp_with_an_unchanged_address_does_not_reload_the_entry() -> None:
+    flow = _make_flow()
+    existing_entry = MagicMock()
+    existing_entry.data = {CONF_MAC: "AA:BB:CC:DD:EE:FF", CONF_HOST: "192.168.1.55"}
+    cast(Any, flow)._async_current_entries = MagicMock(return_value=[existing_entry])
+
+    result = asyncio.run(
+        flow.async_step_dhcp(
+            DhcpServiceInfo(
+                ip="192.168.1.55", hostname="lametric-time", macaddress="aabbccddeeff"
+            )
+        )
+    )
+
+    assert cast(dict[str, Any], result)["reason"] == "already_configured"
+    cast(Any, flow.hass.config_entries.async_update_entry).assert_not_called()
+    cast(Any, flow.hass.config_entries.async_reload).assert_not_called()
+
+
 def test_dhcp_discovery_routes_to_manual_and_stores_host() -> None:
     """New DHCP discoveries should store host metadata and continue in manual."""
     flow = _make_flow()

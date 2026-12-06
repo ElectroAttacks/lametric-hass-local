@@ -144,13 +144,17 @@ class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
         for entry in self._async_current_entries():
             existing_mac = cast(str | None, entry.data.get(CONF_MAC))
             if existing_mac is not None and format_mac(existing_mac) == mac:
-                self.hass.config_entries.async_update_entry(
-                    entry, data=entry.data | {CONF_HOST: discovery_info.ip}
-                )
+                # Every DHCP packet of the device lands here. Reloading for an
+                # unchanged address would recreate the coordinator and stop a
+                # running stream, so only act when the address really changed.
+                if entry.data.get(CONF_HOST) != discovery_info.ip:
+                    self.hass.config_entries.async_update_entry(
+                        entry, data=entry.data | {CONF_HOST: discovery_info.ip}
+                    )
 
-                self.hass.async_create_task(
-                    self.hass.config_entries.async_reload(entry.entry_id)
-                )
+                    self.hass.async_create_task(
+                        self.hass.config_entries.async_reload(entry.entry_id)
+                    )
 
                 return self.async_abort(reason="already_configured")
 

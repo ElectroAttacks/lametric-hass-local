@@ -915,3 +915,33 @@ def test_layout_and_masks_are_served_stale_while_streaming(
     ]
     private.get_layout.assert_not_awaited()
     private.get_panel_masks.assert_not_awaited()
+
+
+def test_a_recreated_coordinator_does_not_ask_a_streaming_device_for_its_state(
+    device_state: DeviceState,
+) -> None:
+    sky_state = dc_replace(device_state, model=DeviceModels.SKY)
+    stream = MagicMock(status="receiving")
+    first = _make_coordinator(_FakeDevice(state=sky_state, apps={}))
+    first.hass.data = cast(Any, {})
+    first.config_entry.entry_id = "entry-1"
+    asyncio.run(first._async_update_data())
+
+    # The device now fails any state request, like a device that is busy streaming.
+    second = _make_coordinator(
+        _FakeDevice(state=LaMetricConnectionError("busy"), apps={}, stream_state=stream)
+    )
+    second.hass.data = first.hass.data
+    second.config_entry.entry_id = "entry-1"
+
+    assert asyncio.run(second._async_update_data()) == sky_state
+    assert second.streaming
+
+    # Without a remembered state or while idle, the device is asked as usual.
+    idle = _make_coordinator(
+        _FakeDevice(state=LaMetricConnectionError("down"), apps={}, stream_state=None)
+    )
+    idle.hass.data = first.hass.data
+    idle.config_entry.entry_id = "entry-1"
+    with pytest.raises(UpdateFailed):
+        asyncio.run(idle._async_update_data())
