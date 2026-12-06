@@ -413,6 +413,10 @@
                 "lift_brightness": {
                     "name": "Helligkeit anheben",
                     "description": "Gedimmte Farben heller darstellen, weil die Pixel des SKY dunkler wirken als eine Lampe bei gleicher Stufe."
+                },
+                "dynamics": {
+                    "name": "Dynamik",
+                    "description": "Eine dynamische Szene abspielen: Die Farben starten an ihrer Position in der Palette und laufen mit der angegebenen Geschwindigkeit (0-1) hindurch. W\u00e4hrenddessen gesetzte Farben werden zu den neuen Startfarben. Mit null beenden."
                 }
             }
         }

@@ -37,6 +37,7 @@ from custom_components.lametric_hass_local.light import (
     RENDERER_OPTIONS,
     START_RENDERER_SCHEMA,
     LaMetricLightEntity,
+    _coerce_dynamics,
     _coerce_fps,
     _coerce_gradient_angle,
     _coerce_gradient_colors,
@@ -432,6 +433,17 @@ def test_renderer_option_coercers_reject_bad_inputs() -> None:
         _coerce_transition(-1)
     with pytest.raises(vol.Invalid):
         START_RENDERER_SCHEMA({"effect": "unknown"})
+    with pytest.raises(vol.Invalid):
+        _coerce_dynamics({"palette": [[1, 2, 3]], "speed": 0.5})
+    with pytest.raises(vol.Invalid):
+        _coerce_dynamics({"palette": [[1, 2, 3], [4, 5, 6]], "speed": 0})
+    with pytest.raises(vol.Invalid):
+        _coerce_dynamics({"palette": [[1, 2, 3], [4, 5, 6]]})
+    assert _coerce_dynamics(None) is None
+    assert _coerce_dynamics({"palette": [[1, 2, 3], [4, 5, 6]], "speed": 1}) == {
+        "palette": [(1, 2, 3), (4, 5, 6)],
+        "speed": 1.0,
+    }
 
 
 def test_start_stream_with_renderer_runs_and_stop_stream_stops_it() -> None:

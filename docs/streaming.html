@@ -396,6 +396,18 @@ data:
                                 least to 45&nbsp;%), because the device's pixels look darker than a lamp. Default off.</td>
                         </tr>
                         <tr>
+                            <td><code>dynamics</code></td>
+                            <td>object or <code>null</code></td>
+                            <td>Plays a dynamic scene without any further updates: <code>palette</code> (at least
+                                two <code>[R, G, B]</code>) and <code>speed</code> (greater than 0, at most 1).
+                                Each color in <code>colors</code> is taken as the palette position its light began
+                                at and walks through the palette up to its end and back, with eased steps; black
+                                stays black. A step takes 8.8&nbsp;s divided by the speed. Colors sent while it
+                                runs become the new starting colors and restart the scene; <code>null</code> stops
+                                it. Useful for sources that do not report each step of such a scene, for example
+                                Philips Hue.</td>
+                        </tr>
+                        <tr>
                             <td><code>fps</code></td>
                             <td>integer</td>
                             <td>Target frame rate, 1&#8211;30, default 30. Frames are dropped, not delayed, if the

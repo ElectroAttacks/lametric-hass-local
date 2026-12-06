@@ -413,6 +413,10 @@
                 "lift_brightness": {
                     "name": "Lift brightness",
                     "description": "Show dimmed colors brighter, because the pixels of the SKY look darker than a lamp at the same level."
+                },
+                "dynamics": {
+                    "name": "Dynamics",
+                    "description": "Play a dynamic scene: the colors start at their position in the palette and walk through it at the given speed (0-1). Colors set while it runs become the new starting colors. Use null to stop."
                 }
             }
         }

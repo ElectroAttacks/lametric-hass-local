@@ -8,6 +8,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from custom_components.lametric_hass_local import sky_render
+from custom_components.lametric_hass_local.sky_dynamics import (
+    Dynamics,
+    scene_colors,
+)
 from custom_components.lametric_hass_local.sky_gradient import GradientEffect
 from custom_components.lametric_hass_local.sky_layout import parse_layout
 from custom_components.lametric_hass_local.sky_render import (
@@ -71,7 +75,7 @@ def test_gradient_ignores_unchanged_colors() -> None:
     effect = _effect(transition=1)
     effect.render(effect.started + 5)
     shown = list(effect._shown)
-    effect.update({"colors": list(effect._to)})
+    effect.update({"colors": list(effect._base)})
     effect.render(effect.started + 5.1)
     assert effect._shown == shown
 
@@ -303,3 +307,82 @@ def test_clock_color_follows_brightness_unless_set() -> None:
         full = max(renderer.render(effect.started + 1))
     assert full > 0
     assert dimmed == pytest.approx(full * 0.45, abs=2)
+
+
+PALETTE = ((255.0, 0.0, 0.0), (0.0, 255.0, 0.0), (0.0, 0.0, 255.0))
+
+
+def test_scene_starts_where_the_colors_are_and_walks_the_palette() -> None:
+    dynamics = Dynamics(PALETTE, speed=1.0)
+    start = [(255.0, 0.0, 0.0), (0.0, 255.0, 0.0), (0.0, 0.0, 0.0)]
+    assert scene_colors(dynamics, start, 0) == start
+    # A step takes 8.8 s at full speed; red then reaches green.
+    assert scene_colors(dynamics, start, 8.8)[0] == (0.0, 255.0, 0.0)
+    assert scene_colors(dynamics, start, 8.8)[1] == (0.0, 0.0, 255.0)
+    # After the last entry the walk turns around.
+    assert scene_colors(dynamics, start, 17.6)[0] == (0.0, 0.0, 255.0)
+    assert scene_colors(dynamics, start, 26.4)[0] == (0.0, 255.0, 0.0)
+    # Half a step is eased: the midpoint is an even mix.
+    assert scene_colors(dynamics, start, 4.4)[0] == (128.0, 128.0, 0.0)
+    # Black (a light that is off) stays black.
+    assert scene_colors(dynamics, start, 5)[2] == (0.0, 0.0, 0.0)
+    # A slower speed needs proportionally longer.
+    slow = Dynamics(PALETTE, speed=0.5)
+    assert scene_colors(slow, start, 17.6)[0] == (0.0, 255.0, 0.0)
+
+
+def test_scene_rejects_unusable_input() -> None:
+    with pytest.raises(ValueError, match="at least two"):
+        Dynamics(PALETTE[:1], speed=1.0)
+    with pytest.raises(ValueError, match="greater than 0"):
+        Dynamics(PALETTE, speed=0)
+
+
+def test_gradient_plays_dynamics_and_returns_to_static_colors() -> None:
+    options = {
+        "colors": [(255, 0, 0), (0, 255, 0)],
+        "gradient_angle": 0,
+        "transition": 0,
+        "dynamics": {"palette": [(255, 0, 0), (0, 255, 0), (0, 0, 255)], "speed": 1.0},
+    }
+    with patch("custom_components.lametric_hass_local.sky_gradient.monotonic") as clock:
+        clock.return_value = 100.0
+        effect = GradientEffect(4, 1, options)
+        effect.render(100.0)
+        assert effect._shown == [(255.0, 0.0, 0.0), (0.0, 255.0, 0.0)]
+        effect.render(108.8)
+        assert effect._shown == [(0.0, 255.0, 0.0), (0.0, 0.0, 255.0)]
+        # New colors become the starting colors and restart the scene.
+        clock.return_value = 110.0
+        effect.update({"colors": [(0, 255, 0), (0, 0, 255)]})
+        effect.render(110.0)
+        assert effect._shown == [(0.0, 255.0, 0.0), (0.0, 0.0, 255.0)]
+        # Switching it off returns to the static colors.
+        effect.update({"dynamics": None})
+        effect.render(111.0)
+        assert effect._shown == [(0.0, 255.0, 0.0), (0.0, 0.0, 255.0)]
+        effect.render(130.0)
+        assert effect._shown == [(0.0, 255.0, 0.0), (0.0, 0.0, 255.0)]
+
+
+def test_gradient_blends_into_a_moving_scene_target() -> None:
+    with patch("custom_components.lametric_hass_local.sky_gradient.monotonic") as clock:
+        clock.return_value = 100.0
+        effect = GradientEffect(
+            4,
+            1,
+            {
+                "colors": [(0, 0, 0), (0, 0, 0)],
+                "gradient_angle": 0,
+                "transition": 1,
+            },
+        )
+        effect.update(
+            {
+                "colors": [(255, 0, 0), (255, 0, 0)],
+                "dynamics": {"palette": [(255, 0, 0), (0, 255, 0)], "speed": 1.0},
+            }
+        )
+        effect.render(100.5)
+        # Halfway through the 1 s blend from black to the (still red) scene.
+        assert effect._shown[0] == pytest.approx((128.0, 0.0, 0.0), abs=1)

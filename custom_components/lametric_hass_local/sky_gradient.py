@@ -10,6 +10,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
+from .sky_dynamics import Dynamics, scene_colors
 from .sky_render import SkyEffect
 
 LUT_SIZE = 256
@@ -96,7 +97,9 @@ def _spline(colors: Sequence[Color], position: float) -> Color:
 class GradientEffect(SkyEffect):
     """Render a smooth gradient whose pixels fade independently."""
 
-    OPTIONS = frozenset({"colors", "gradient_angle", "transition", "lift_brightness"})
+    OPTIONS = frozenset(
+        {"colors", "gradient_angle", "transition", "lift_brightness", "dynamics"}
+    )
 
     def configure(self, options: Mapping[str, Any], *, initial: bool) -> None:
         """Store options; new colors are approached smoothly, not applied at once."""
@@ -111,7 +114,9 @@ class GradientEffect(SkyEffect):
             self._tables: tuple[bytes, bytes, bytes] | None = None
             self._shown: list[Color] = []
             self._from: list[Color] = []
-            self._to: list[Color] = []
+            self._base: list[Color] = []
+            self._dynamics: Dynamics | None = None
+            self._dynamics_began = self.started
             self._began = self.started
             self._scale = 1.0
             self._offsets = random.randbytes(self.width * self.height)
@@ -123,20 +128,39 @@ class GradientEffect(SkyEffect):
         if "lift_brightness" in options:
             self.lift = bool(options["lift_brightness"])
             self._tables = None
+        restart = False
+        if "dynamics" in options:
+            scene = options["dynamics"]
+            self._dynamics = (
+                None
+                if scene is None
+                else Dynamics(
+                    tuple(
+                        (float(r), float(g), float(b)) for r, g, b in scene["palette"]
+                    ),
+                    float(scene["speed"]),
+                )
+            )
+            restart = True
         if "colors" in options:
             colors = [(float(r), float(g), float(b)) for r, g, b in options["colors"]]
             if len(colors) < 2:
                 raise ValueError("A gradient requires at least two colors")
-            if colors != self._to:
-                if len(colors) == len(self._shown) and self.transition > 0:
-                    # Blend linearly from what is shown now, restarting at each change.
-                    self._from = list(self._shown)
-                    self._began = monotonic()
-                else:
-                    self._shown = list(colors)
-                    self._from = list(colors)
-                    self._tables = None
-                self._to = colors
+            if colors != self._base:
+                self._base = colors
+                restart = True
+        if restart:
+            now = monotonic()
+            self._dynamics_began = now
+            target = self._target(now)
+            if len(target) == len(self._shown) and self.transition > 0:
+                # Blend linearly from what is shown now, restarting at each change.
+                self._from = list(self._shown)
+                self._began = now
+            else:
+                self._shown = list(target)
+                self._from = list(target)
+                self._tables = None
         if "gradient_angle" in options or initial:
             angle = float(options.get("gradient_angle", 0.0))
             if not math.isfinite(angle):
@@ -161,17 +185,22 @@ class GradientEffect(SkyEffect):
                 indices.append(round(max(0.0, min(1.0, position)) * (LUT_SIZE - 1)))
         return bytes(indices)
 
+    def _target(self, now: float) -> list[Color]:
+        """Return the colors the blend is heading to at this moment."""
+        if self._dynamics is None:
+            return self._base
+        return scene_colors(self._dynamics, self._base, now - self._dynamics_began)
+
     def _blend(self, now: float) -> None:
         """Move the shown colors along the linear transition to the target."""
+        target = self._target(now)
         progress = (
             1.0
             if self.transition <= 0
             else max(0.0, min(1.0, (now - self._began) / self.transition))
         )
         shown = (
-            list(self._to)
-            if progress >= 1
-            else _mix_lists(self._from, self._to, progress)
+            list(target) if progress >= 1 else _mix_lists(self._from, target, progress)
         )
         if shown != self._shown:
             self._shown = shown

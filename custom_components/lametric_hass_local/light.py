@@ -33,6 +33,7 @@ from .const import (
     CONF_STREAM_CLOCK_COLOR,
     CONF_STREAM_COLORS,
     CONF_STREAM_CONFIG,
+    CONF_STREAM_DYNAMICS,
     CONF_STREAM_EFFECT,
     CONF_STREAM_FPS,
     CONF_STREAM_GRADIENT_ANGLE,
@@ -198,6 +199,29 @@ def _coerce_fps(value: object) -> int:
     return value
 
 
+def _coerce_dynamics(value: object) -> dict[str, Any] | None:
+    """Validate a dynamic scene (palette and speed); None switches it off."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise vol.Invalid("dynamics must be an object with palette and speed")
+    data = cast(Mapping[str, Any], value)
+    if set(data) - {"palette", "speed"} or set(data) != {"palette", "speed"}:
+        raise vol.Invalid("dynamics requires exactly palette and speed")
+    palette = data["palette"]
+    if not isinstance(palette, list) or not 2 <= len(palette) <= 256:
+        raise vol.Invalid("palette must contain between 2 and 256 RGB triplets")
+    speed = data["speed"]
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)):
+        raise vol.Invalid("speed must be a number")
+    if not math.isfinite(float(speed)) or not 0 < float(speed) <= 1:
+        raise vol.Invalid("speed must be greater than 0 and at most 1")
+    return {
+        "palette": [_coerce_rgb_triplet(pixel) for pixel in palette],
+        "speed": float(speed),
+    }
+
+
 # Options shared by the renderer of start_stream and update_stream_renderer.
 RENDERER_OPTIONS: dict[Any, Any] = {
     vol.Optional(CONF_STREAM_FPS): _coerce_fps,
@@ -208,6 +232,7 @@ RENDERER_OPTIONS: dict[Any, Any] = {
     vol.Optional(CONF_STREAM_GRADIENT_ANGLE): _coerce_gradient_angle,
     vol.Optional(CONF_STREAM_TRANSITION): _coerce_transition,
     vol.Optional(CONF_STREAM_LIFT_BRIGHTNESS): bool,
+    vol.Optional(CONF_STREAM_DYNAMICS): _coerce_dynamics,
 }
 START_RENDERER_SCHEMA = vol.Schema(
     {vol.Required(CONF_STREAM_EFFECT): vol.In(list(EFFECTS)), **RENDERER_OPTIONS}

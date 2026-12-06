@@ -226,6 +226,11 @@ update_stream_renderer:
       required: false
       selector:
         boolean:
+    dynamics:
+      required: false
+      example: "{palette: [[255,0,0],[255,160,0],[0,0,255]], speed: 0.62}"
+      selector:
+        object:
     fps:
       required: false
       selector:
