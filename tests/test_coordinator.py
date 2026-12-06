@@ -3,11 +3,12 @@
 import asyncio
 from dataclasses import replace as dc_replace
 from typing import Any, cast
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from homeassistant.const import CONF_API_KEY, CONF_HOST
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from lametric import (
     DeviceModels,
@@ -86,6 +87,10 @@ class _FakePrivateDevice:
         self.key = key
         self.password = password
         self.session = session
+        self.get_layout = AsyncMock()
+        self.get_panel_masks = AsyncMock()
+        self._headers = MagicMock()
+        self.request_timeout = 5
         self._autoupdate = (
             {"auto_update": {"enabled": True}} if autoupdate is None else autoupdate
         )
@@ -425,6 +430,202 @@ def test_private_data_is_populated_on_first_successful_update(
     assert coordinator.private_data.scroll_type == "scroll"
     assert coordinator.private_data.scroll_type_options == [("scroll", "Scroll")]
     assert coordinator._last_private_refresh is not None
+
+
+def test_sky_layout_is_cached_and_refreshed_after_expiry(
+    device_state: DeviceState,
+) -> None:
+    """Fetch layout on demand, then refresh it after the private-data cadence."""
+    from tests.test_sky_layout import _layout
+
+    private = _FakePrivateDevice()
+    coordinator = _make_coordinator(_FakeDevice(state=device_state), private)
+    private.get_layout = AsyncMock(return_value=_layout())
+    with patch(
+        "custom_components.lametric_hass_local.coordinator.monotonic",
+        side_effect=[100.0, 101.0, 500.0, 501.0],
+    ):
+        first = asyncio.run(coordinator.async_get_sky_layout())
+        second = asyncio.run(coordinator.async_get_sky_layout())
+        third = asyncio.run(coordinator.async_get_sky_layout())
+
+    assert first is second
+    assert third == first
+    assert private.get_layout.await_count == 2
+
+
+def test_sky_mask_download_is_local_and_cached(device_state: DeviceState) -> None:
+    from custom_components.lametric_hass_local.sky_layout import parse_layout
+    from tests.test_sky_layout import _layout
+
+    private = _FakePrivateDevice()
+    coordinator = _make_coordinator(_FakeDevice(state=device_state), private)
+    private.get_panel_masks = AsyncMock(
+        return_value=[
+            {
+                "id": "1",
+                "name": "Mask",
+                "image": "http://other.example/api/v1/resources/panel-masks/res/images/a.svg",
+            }
+        ]
+    )
+    private._headers = MagicMock(return_value={"Cookie": "secret"})
+
+    async def chunks(_size):
+        yield b"<svg/>"
+
+    response = MagicMock(status=200)
+    response.content.iter_chunked = chunks
+    session = MagicMock()
+    session.get.return_value.__aenter__ = AsyncMock(return_value=response)
+    session.get.return_value.__aexit__ = AsyncMock(return_value=None)
+    hass = cast(MagicMock, coordinator.hass)
+    hass.async_add_executor_job = AsyncMock(return_value=b"\xff")
+    layout = parse_layout(_layout())
+
+    with patch(
+        "custom_components.lametric_hass_local.coordinator.async_get_clientsession",
+        return_value=session,
+    ):
+        assert asyncio.run(coordinator.async_get_sky_mask("1", layout, 1, 1)) == b"\xff"
+        assert asyncio.run(coordinator.async_get_sky_mask("1", layout, 1, 1)) == b"\xff"
+    assert private.get_panel_masks.await_count == 1
+    assert session.get.call_count == 1
+    assert session.get.call_args.args[0] == (
+        "http://192.168.1.100/api/v1/resources/panel-masks/res/images/a.svg"
+    )
+    assert session.get.call_args.kwargs["allow_redirects"] is False
+    assert hass.async_add_executor_job.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "/api/v1/resources/panel-masks/res/images/../a.svg",
+        "/api/v1/resources/panel-masks/res/images/a.svg?redirect=1",
+        "/api/v1/resources/panel-masks/res/images/%2e%2e.svg",
+    ],
+)
+def test_sky_mask_rejects_unsafe_paths(device_state: DeviceState, image: str) -> None:
+    private = _FakePrivateDevice()
+    coordinator = _make_coordinator(_FakeDevice(state=device_state), private)
+    private.get_panel_masks = AsyncMock(
+        return_value=[{"id": "1", "name": "Mask", "image": image}]
+    )
+    with pytest.raises(HomeAssistantError, match="resource path"):
+        asyncio.run(coordinator.async_get_sky_masks())
+
+
+def test_sky_mask_rejects_unknown_id_and_redirect(device_state: DeviceState) -> None:
+    from custom_components.lametric_hass_local.sky_layout import parse_layout
+    from tests.test_sky_layout import _layout
+
+    private = _FakePrivateDevice()
+    coordinator = _make_coordinator(_FakeDevice(state=device_state), private)
+    private.get_panel_masks = AsyncMock(
+        return_value=[
+            {
+                "id": "1",
+                "name": "Mask",
+                "image": "/api/v1/resources/panel-masks/res/images/a.svg",
+            }
+        ]
+    )
+    private._headers = MagicMock(return_value={})
+    layout = parse_layout(_layout())
+    with pytest.raises(HomeAssistantError, match="Unknown SKY mask"):
+        asyncio.run(coordinator.async_get_sky_mask("missing", layout, 1, 1))
+
+    session = MagicMock()
+    session.get.return_value.__aenter__ = AsyncMock(return_value=MagicMock(status=302))
+    session.get.return_value.__aexit__ = AsyncMock(return_value=None)
+    with (
+        patch(
+            "custom_components.lametric_hass_local.coordinator.async_get_clientsession",
+            return_value=session,
+        ),
+        pytest.raises(HomeAssistantError, match="Failed to download"),
+    ):
+        asyncio.run(coordinator.async_get_sky_mask("1", layout, 1, 1))
+    cast(MagicMock, coordinator.hass).async_add_executor_job.assert_not_called()
+
+
+def test_sky_mask_selection_persists_and_restores(device_state: DeviceState) -> None:
+    private = _FakePrivateDevice()
+    coordinator = _make_coordinator(_FakeDevice(state=device_state), private)
+    store = MagicMock()
+    store.async_load = AsyncMock(return_value={"mask_id": "1"})
+    store.async_save = AsyncMock()
+    coordinator._mask_store = store
+    private.get_panel_masks = AsyncMock(
+        return_value=[
+            {
+                "id": "1",
+                "name": "Mask",
+                "image": "/api/v1/resources/panel-masks/res/images/a.svg",
+            }
+        ]
+    )
+    with patch.object(coordinator, "async_update_listeners") as listeners:
+        asyncio.run(coordinator.async_load_mask_selection())
+        assert coordinator.selected_mask_id == "1"
+        asyncio.run(coordinator.async_set_mask_selection(None))
+        listeners.assert_called_once()
+    store.async_save.assert_awaited_once_with({"mask_id": None})
+    assert coordinator.selected_mask_id is None
+
+
+def test_sky_mask_catalog_handles_none_and_concurrent_reads(
+    device_state: DeviceState,
+) -> None:
+    private = _FakePrivateDevice()
+    coordinator = _make_coordinator(_FakeDevice(state=device_state), private)
+
+    async def get_masks():
+        await asyncio.sleep(0)
+        return [
+            {"id": "-1", "name": "NONE", "image": None},
+            {
+                "id": "1",
+                "name": "Mask",
+                "image": "/api/v1/resources/panel-masks/res/images/a.svg",
+            },
+        ]
+
+    private.get_panel_masks = AsyncMock(side_effect=get_masks)
+
+    async def run():
+        return await asyncio.gather(
+            coordinator.async_get_sky_masks(), coordinator.async_get_sky_masks()
+        )
+
+    assert asyncio.run(run()) == [
+        [{"id": "1", "name": "Mask"}],
+        [{"id": "1", "name": "Mask"}],
+    ]
+    assert private.get_panel_masks.await_count == 1
+
+
+def test_failed_mask_save_does_not_change_selection(device_state: DeviceState) -> None:
+    coordinator = _make_coordinator(_FakeDevice(state=device_state))
+    coordinator.selected_mask_id = "1"
+    coordinator._mask_store = MagicMock()
+    coordinator._mask_store.async_save = AsyncMock(side_effect=OSError("disk full"))
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(coordinator.async_set_mask_selection(None))
+    assert coordinator.selected_mask_id == "1"
+
+
+async def test_mask_stores_are_persistent_and_per_entry(hass: HomeAssistant) -> None:
+    from custom_components.lametric_hass_local.coordinator import sky_mask_store
+
+    first = sky_mask_store(hass, "one")
+    second = sky_mask_store(hass, "two")
+    await first.async_save({"mask_id": "1"})
+    assert await sky_mask_store(hass, "one").async_load() == {"mask_id": "1"}
+    assert await second.async_load() is None
+    await first.async_remove()
+    assert await sky_mask_store(hass, "one").async_load() is None
 
 
 def test_private_data_refresh_error_clears_private_data(

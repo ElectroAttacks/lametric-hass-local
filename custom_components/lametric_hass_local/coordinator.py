@@ -1,14 +1,19 @@
 """Coordinator logic for LaMetric device state updates."""
 
+import asyncio
+import re
 from dataclasses import dataclass
 from time import monotonic
+from urllib.parse import urlsplit
 
+import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, CONF_HOST
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from lametric import (
     App,
@@ -32,10 +37,18 @@ from .const import (
     ISSUE_INVALID_API_KEY,
     LOGGER,
     PRIVATE_API_REFRESH_INTERVAL,
+    STREAM_MASK_NONE,
     UPDATE_INTERVAL,
 )
+from .sky_layout import SkyLayout, parse_layout
+from .sky_mask import rasterize_mask
 
 type LaMetricConfigEntry = ConfigEntry[LaMetricCoordinator]
+
+
+def sky_mask_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, str | None]]:
+    """Create the per-entry store for the streaming mask choice."""
+    return Store(hass, 1, f"{DOMAIN}.sky_mask.{entry_id}", atomic_writes=True)
 
 
 @dataclass
@@ -67,6 +80,8 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
     _last_apps_refresh: float | None
     _last_private_refresh: float | None
     _consecutive_connection_failures: int
+    sky_layout: SkyLayout | None
+    _last_layout_refresh: float | None
 
     def __init__(self, hass: HomeAssistant, config_entry: LaMetricConfigEntry) -> None:
         """Set up the LaMetric device client and coordinator."""
@@ -91,6 +106,18 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         self._last_apps_refresh = None
         self._last_private_refresh = None
         self._consecutive_connection_failures = 0
+        self.sky_layout = None
+        self._last_layout_refresh = None
+        self._mask_catalog: dict[str, tuple[str, str]] = {}
+        self._last_mask_refresh: float | None = None
+        self._mask_rasters: dict[tuple[str, SkyLayout, int, int], bytes] = {}
+        self._mask_images: dict[str, bytes] = {}
+        self.mask_catalog_revision = 0
+        self.selected_mask_id: str | None = None
+        self._mask_store = sky_mask_store(hass, config_entry.entry_id)
+        self._mask_selection_lock = asyncio.Lock()
+        self._mask_catalog_lock = asyncio.Lock()
+        self._layout_lock = asyncio.Lock()
 
         super().__init__(
             hass,
@@ -113,6 +140,174 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         await self._async_refresh_private_data_if_needed(device_state)
 
         return device_state
+
+    async def async_get_sky_layout(self) -> SkyLayout:
+        """Return a recent validated layout, fetching it on demand."""
+        async with self._layout_lock:
+            if (
+                self.sky_layout is not None
+                and self._last_layout_refresh is not None
+                and monotonic() - self._last_layout_refresh
+                < PRIVATE_API_REFRESH_INTERVAL.total_seconds()
+            ):
+                return self.sky_layout
+
+            self.sky_layout = None
+            self._last_layout_refresh = None
+            try:
+                layout = parse_layout(await self.private_device.get_layout())
+            except ValueError as error:
+                raise HomeAssistantError(f"Invalid SKY layout: {error}") from error
+            self.sky_layout = layout
+            self._last_layout_refresh = monotonic()
+            return layout
+
+    async def async_load_mask_selection(self) -> None:
+        """Restore the selected streaming mask before entities become available."""
+        data = await self._mask_store.async_load()
+        if data is None:
+            return
+        if (
+            not isinstance(data, dict)
+            or "mask_id" not in data
+            or (
+                data["mask_id"] is not None
+                and (
+                    not isinstance(data["mask_id"], str)
+                    or not data["mask_id"]
+                    or data["mask_id"] == STREAM_MASK_NONE
+                )
+            )
+        ):
+            raise HomeAssistantError("Invalid stored SKY streaming mask selection")
+        self.selected_mask_id = data["mask_id"]
+
+    async def async_set_mask_selection(self, identifier: str | None) -> None:
+        """Persist a valid mask selection and notify dependent entities."""
+        async with self._mask_selection_lock:
+            if identifier is not None:
+                await self.async_get_sky_masks()
+                if identifier not in self._mask_catalog:
+                    raise HomeAssistantError(f"Unknown SKY mask: {identifier}")
+            await self._mask_store.async_save({"mask_id": identifier})
+            self.selected_mask_id = identifier
+            self.async_update_listeners()
+
+    async def async_get_sky_masks(self) -> list[dict[str, str]]:
+        """Return the device's mask identifiers and names, without resource URLs."""
+        async with self._mask_catalog_lock:
+            return await self._async_get_sky_masks_locked()
+
+    async def _async_get_sky_masks_locked(self) -> list[dict[str, str]]:
+        """Refresh the catalog at most once while concurrent consumers wait."""
+        if (
+            self._last_mask_refresh is None
+            or monotonic() - self._last_mask_refresh
+            >= PRIVATE_API_REFRESH_INTERVAL.total_seconds()
+        ):
+            masks: dict[str, tuple[str, str]] = {}
+            for item in await self.private_device.get_panel_masks():
+                if not isinstance(item, dict):
+                    raise HomeAssistantError("Invalid SKY mask catalog")
+                identifier, name, image = (
+                    item.get("id"),
+                    item.get("name"),
+                    item.get("image"),
+                )
+                if identifier == STREAM_MASK_NONE:
+                    continue
+                if (
+                    not isinstance(identifier, str)
+                    or not identifier
+                    or identifier in masks
+                    or not isinstance(name, str)
+                    or not isinstance(image, str)
+                ):
+                    raise HomeAssistantError("Invalid SKY mask catalog")
+                try:
+                    url = urlsplit(image)
+                except ValueError as error:
+                    raise HomeAssistantError(
+                        "Invalid SKY mask resource path"
+                    ) from error
+                if (
+                    url.query
+                    or url.fragment
+                    or not re.fullmatch(
+                        r"/api/v1/resources/panel-masks/res/images/[A-Za-z0-9._-]+\.svg",
+                        url.path,
+                    )
+                ):
+                    raise HomeAssistantError("Invalid SKY mask resource path")
+                masks[identifier] = (name, url.path)
+            self._mask_catalog = masks
+            self._mask_rasters.clear()
+            self._mask_images.clear()
+            self.mask_catalog_revision += 1
+            self._last_mask_refresh = monotonic()
+        return [
+            {"id": identifier, "name": name}
+            for identifier, (name, _) in self._mask_catalog.items()
+        ]
+
+    async def async_get_sky_mask(
+        self, identifier: str, layout: SkyLayout, width: int, height: int
+    ) -> bytes:
+        """Download and rasterize a mask from this device only."""
+        await self.async_get_sky_masks()
+        if identifier not in self._mask_catalog:
+            raise HomeAssistantError(f"Unknown SKY mask: {identifier}")
+        cache_key = (identifier, layout, width, height)
+        if cache_key in self._mask_rasters:
+            return self._mask_rasters[cache_key]
+
+        body = await self.async_get_sky_mask_image(identifier)
+        revision = self.mask_catalog_revision
+        try:
+            mask = await self.hass.async_add_executor_job(
+                rasterize_mask, body, layout.triangle, width, height
+            )
+        except ValueError as error:
+            raise HomeAssistantError(f"Invalid SKY mask: {error}") from error
+        if revision != self.mask_catalog_revision:
+            return await self.async_get_sky_mask(identifier, layout, width, height)
+        self._mask_rasters[cache_key] = mask
+        return mask
+
+    async def async_get_sky_mask_image(self, identifier: str) -> bytes:
+        """Download a size-limited mask only from the configured device."""
+        await self.async_get_sky_masks()
+        if identifier not in self._mask_catalog:
+            raise HomeAssistantError(f"Unknown SKY mask: {identifier}")
+        if identifier in self._mask_images:
+            return self._mask_images[identifier]
+        path = self._mask_catalog[identifier][1]
+        revision = self.mask_catalog_revision
+        # Do not follow redirects: the private API cookie must stay on this device.
+        session = async_get_clientsession(self.hass)
+        try:
+            async with (
+                asyncio.timeout(self.private_device.request_timeout),
+                session.get(
+                    f"http://{self.private_device.host}{path}",
+                    headers=self.private_device._headers(True),
+                    allow_redirects=False,
+                ) as response,
+            ):
+                if response.status != 200:
+                    raise HomeAssistantError("Failed to download SKY mask")
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    body.extend(chunk)
+                    if len(body) > 512 * 1024:
+                        raise HomeAssistantError("SKY mask exceeds the size limit")
+        except (aiohttp.ClientError, TimeoutError) as error:
+            raise HomeAssistantError("Failed to download SKY mask") from error
+        image = bytes(body)
+        if revision != self.mask_catalog_revision:
+            return await self.async_get_sky_mask_image(identifier)
+        self._mask_images[identifier] = image
+        return image
 
     async def _async_fetch_device_state(self) -> DeviceState:
         """Fetch the current device state required by all coordinator consumers.

@@ -119,6 +119,24 @@
                 "name": "Previous app"
             }
         },
+        "image": {
+            "sky_preview": {
+                "name": "SKY layout preview",
+                "attributes": {
+                    "selected_mask_id": {
+                        "name": "Selected mask ID"
+                    },
+                    "preview_status": {
+                        "name": "Preview status",
+                        "state": {
+                            "loading": "Loading",
+                            "layout_unavailable": "Layout unavailable",
+                            "mask_unavailable": "Mask unavailable"
+                        }
+                    }
+                }
+            }
+        },
         "light": {},
         "number": {
             "brightness": {
@@ -141,6 +159,25 @@
             },
             "region": {
                 "name": "Region"
+            },
+            "stream_mask": {
+                "name": "Streaming mask",
+                "state": {
+                    "none": "None"
+                },
+                "attributes": {
+                    "selected_mask_id": {
+                        "name": "Selected mask ID"
+                    },
+                    "mask_status": {
+                        "name": "Mask status",
+                        "state": {
+                            "loading": "Loading",
+                            "mask_catalog_unavailable": "Mask catalog unavailable",
+                            "selected_mask_unavailable": "Selected mask unavailable"
+                        }
+                    }
+                }
             },
             "text_scroll_type": {
                 "name": "Text scroll animation"
@@ -182,9 +219,31 @@
             },
             "name": "Activate action"
         },
+        "get_sky_layout": {
+            "description": "Return the SKY panel layout in pixel and triangle coordinates.",
+            "fields": {},
+            "name": "Get SKY layout"
+        },
+        "get_sky_masks": {
+            "description": "Return mask IDs and names available on this SKY.",
+            "fields": {},
+            "name": "Get SKY masks"
+        },
         "send_stream_data": {
             "description": "Push a frame of RGB pixel data to an active streaming session.",
             "fields": {
+                "clock": {
+                    "description": "Draw a clock over this frame using the Home Assistant time zone.",
+                    "name": "Clock"
+                },
+                "clock_color": {
+                    "description": "Clock color; defaults to white.",
+                    "name": "Clock color"
+                },
+                "mask": {
+                    "description": "Override the selected streaming mask with a mask ID, or -1 for none; triangle mode only.",
+                    "name": "Mask"
+                },
                 "rgb_data": {
                     "description": "Raw RGB888 pixel data as a list of [R, G, B] triples.",
                     "name": "RGB data"

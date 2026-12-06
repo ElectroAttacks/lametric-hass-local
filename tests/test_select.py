@@ -1,7 +1,7 @@
 """Tests for the LaMetric select platform."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from lametric import DeviceModels
 from lametric.device_states import (  # type: ignore[attr-defined]
@@ -98,6 +98,25 @@ def test_setup_entry_adds_entities(coordinator: MagicMock) -> None:
     ):
         asyncio.run(async_setup_entry(MagicMock(), config_entry, collected.extend))  # type: ignore[arg-type]
     assert len(collected) >= 1
+
+
+def test_stream_mask_select_offers_duplicate_names_and_none(
+    coordinator: MagicMock,
+) -> None:
+    from custom_components.lametric_hass_local.select import LaMetricStreamMaskSelect
+
+    coordinator.selected_mask_id = "2"
+    coordinator.async_get_sky_masks = AsyncMock(
+        return_value=[{"id": "1", "name": "Glow"}, {"id": "2", "name": "Glow"}]
+    )
+    coordinator.async_set_mask_selection = AsyncMock()
+    entity = LaMetricStreamMaskSelect(coordinator)
+    with patch.object(entity, "async_write_ha_state"):
+        asyncio.run(entity._async_refresh())
+    assert entity.options == ["none", "Glow (1)", "Glow (2)"]
+    assert entity.current_option == "Glow (2)"
+    asyncio.run(entity.async_select_option("none"))
+    coordinator.async_set_mask_selection.assert_awaited_once_with(None)
 
 
 def test_set_screensaver_calls_set_display(coordinator: MagicMock) -> None:

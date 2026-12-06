@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import probatio as vol
 import pytest
 from homeassistant.core import SupportsResponse
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util.color import brightness_to_value, value_to_brightness
 from lametric import (
     DeviceModels,
@@ -18,9 +18,14 @@ from lametric import (
 )
 
 from custom_components.lametric_hass_local.const import (
+    CONF_STREAM_CLOCK,
+    CONF_STREAM_CLOCK_COLOR,
     CONF_STREAM_CONFIG,
+    CONF_STREAM_MASK,
     CONF_STREAM_RGB_DATA,
     CONF_STREAM_SESSION_ID,
+    SERVICE_GET_SKY_LAYOUT,
+    SERVICE_GET_SKY_MASKS,
     SERVICE_SEND_STREAM_DATA,
     SERVICE_START_STREAM,
     SERVICE_STOP_STREAM,
@@ -29,10 +34,12 @@ from custom_components.lametric_hass_local.light import (
     LIGHTS,
     LaMetricLightEntity,
     _coerce_rgb_data,
+    _coerce_rgb_triplet,
     _coerce_stream_config,
     async_setup_entry,
 )
 from tests.conftest import _build_device_state
+from tests.test_sky_layout import _layout
 
 
 def _sky_description():
@@ -43,6 +50,7 @@ def _build_sky_coordinator() -> MagicMock:
     coordinator = MagicMock()
     coordinator.data = _build_device_state(model=DeviceModels.SKY)
     coordinator.stream_state = None
+    coordinator.selected_mask_id = None
     coordinator.last_update_success = True
     coordinator.device.host = "192.168.1.100"
     coordinator.async_request_refresh = AsyncMock()
@@ -180,6 +188,18 @@ def test_async_setup_entry_adds_entity_and_registers_services() -> None:
 
     assert platform.async_register_entity_service.call_args_list == [
         call(
+            SERVICE_GET_SKY_LAYOUT,
+            {},
+            "_async_get_sky_layout",
+            supports_response=SupportsResponse.ONLY,
+        ),
+        call(
+            SERVICE_GET_SKY_MASKS,
+            {},
+            "_async_get_sky_masks",
+            supports_response=SupportsResponse.ONLY,
+        ),
+        call(
             SERVICE_START_STREAM,
             {vol.Required(CONF_STREAM_CONFIG): _coerce_stream_config},
             "_async_start_stream",
@@ -195,6 +215,9 @@ def test_async_setup_entry_adds_entity_and_registers_services() -> None:
             {
                 vol.Required(CONF_STREAM_SESSION_ID): str,
                 vol.Required(CONF_STREAM_RGB_DATA): _coerce_rgb_data,
+                vol.Optional(CONF_STREAM_CLOCK, default=False): bool,
+                vol.Optional(CONF_STREAM_CLOCK_COLOR): _coerce_rgb_triplet,
+                vol.Optional(CONF_STREAM_MASK): str,
             },
             "_async_send_stream_data",
         ),
@@ -398,6 +421,175 @@ def test_send_stream_data_calls_device_and_updates_listeners() -> None:
         rgb888_data=rgb_data,
     )
     coordinator.async_update_listeners.assert_called_once()
+
+
+def test_send_stream_clock_renders_with_started_session() -> None:
+    """Clock rendering changes only a valid frame for a known session."""
+    from custom_components.lametric_hass_local.sky_layout import parse_layout
+
+    coordinator = _build_sky_coordinator()
+    coordinator.device.start_stream = AsyncMock(return_value="session-123")
+    coordinator.device.send_stream_data = AsyncMock()
+    coordinator.async_get_sky_layout = AsyncMock(
+        return_value=parse_layout(_layout({"x": 0, "y": 0, "width": 8, "height": 8}))
+    )
+    coordinator.stream_state = MagicMock()
+    coordinator.stream_state.canvas.pixel.size.width = 16
+    coordinator.stream_state.canvas.pixel.size.height = 16
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+
+    asyncio.run(entity._async_start_stream(_build_stream_config()))
+    asyncio.run(
+        entity._async_send_stream_data(
+            "session-123", bytes(16 * 16 * 3), clock=True, clock_color=(0, 255, 0)
+        )
+    )
+
+    output = coordinator.device.send_stream_data.call_args.kwargs["rgb888_data"]
+    assert len(output) == 16 * 16 * 3
+    assert any(output[1::3])
+    assert not any(output[0::3])
+    assert not any(output[2::3])
+
+
+def test_send_stream_clock_rejects_unknown_session() -> None:
+    """A stream not started here has no reliable render mode."""
+    coordinator = _build_sky_coordinator()
+    coordinator.device.send_stream_data = AsyncMock()
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+
+    with pytest.raises(ServiceValidationError, match="started by this integration"):
+        asyncio.run(entity._async_send_stream_data("unknown", bytes(3), clock=True))
+
+    coordinator.device.send_stream_data.assert_not_awaited()
+
+
+def test_mask_rejects_pixel_mode_and_unknown_session() -> None:
+    coordinator = _build_sky_coordinator()
+    coordinator.device.start_stream = AsyncMock(return_value="session")
+    coordinator.device.send_stream_data = AsyncMock()
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+
+    with pytest.raises(ServiceValidationError, match="started by this integration"):
+        asyncio.run(entity._async_send_stream_data("session", bytes(3), mask="1"))
+    asyncio.run(entity._async_start_stream(_build_stream_config()))
+    with pytest.raises(ServiceValidationError, match="triangle"):
+        asyncio.run(entity._async_send_stream_data("session", bytes(3), mask="1"))
+    coordinator.device.send_stream_data.assert_not_awaited()
+
+
+def test_mask_is_applied_before_clock() -> None:
+    from custom_components.lametric_hass_local.sky_layout import parse_layout
+
+    coordinator = _build_sky_coordinator()
+    coordinator.device.start_stream = AsyncMock(return_value="session")
+    coordinator.device.send_stream_data = AsyncMock()
+    coordinator.async_get_sky_layout = AsyncMock(
+        return_value=parse_layout(_layout({"x": 0, "y": 0, "width": 8, "height": 8}))
+    )
+    coordinator.async_get_sky_mask = AsyncMock(return_value=bytes(48 * 48))
+    coordinator.stream_state = MagicMock()
+    coordinator.stream_state.canvas.triangle.size.width = 48
+    coordinator.stream_state.canvas.triangle.size.height = 48
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+    config = StreamConfig.from_dict(
+        {
+            "fill_type": "tile",
+            "render_mode": "triangle",
+            "post_process": {"type": "none"},
+        }
+    )
+    asyncio.run(entity._async_start_stream(config))
+    asyncio.run(
+        entity._async_send_stream_data(
+            "session",
+            bytes([30, 30, 30]) * (48 * 48),
+            mask="1",
+            clock=True,
+            clock_color=(255, 0, 0),
+        )
+    )
+    output = coordinator.device.send_stream_data.call_args.kwargs["rgb888_data"]
+    assert any(output[0::3])
+    assert not any(output[1::3])
+    assert not any(output[2::3])
+
+
+def test_saved_mask_defaults_override_and_none() -> None:
+    from custom_components.lametric_hass_local.sky_layout import parse_layout
+
+    coordinator = _build_sky_coordinator()
+    coordinator.selected_mask_id = "saved"
+    coordinator.device.start_stream = AsyncMock(return_value="session")
+    coordinator.device.send_stream_data = AsyncMock()
+    coordinator.async_get_sky_layout = AsyncMock(return_value=parse_layout(_layout()))
+    coordinator.async_get_sky_mask = AsyncMock(return_value=bytes([0, 255, 255, 255]))
+    coordinator.stream_state = MagicMock()
+    coordinator.stream_state.canvas.triangle.size.width = 2
+    coordinator.stream_state.canvas.triangle.size.height = 2
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+    config = StreamConfig.from_dict(
+        {
+            "fill_type": "tile",
+            "render_mode": "triangle",
+            "post_process": {"type": "none"},
+        }
+    )
+    frame = bytes([9, 8, 7]) * 4
+    asyncio.run(entity._async_start_stream(config))
+    asyncio.run(entity._async_send_stream_data("session", frame))
+    assert coordinator.async_get_sky_mask.call_args.args[0] == "saved"
+    assert coordinator.device.send_stream_data.call_args.kwargs["rgb888_data"] == (
+        bytes(3) + frame[3:]
+    )
+    asyncio.run(entity._async_send_stream_data("session", frame, mask="other"))
+    assert coordinator.async_get_sky_mask.call_args.args[0] == "other"
+    asyncio.run(entity._async_send_stream_data("session", frame, mask="-1"))
+    assert coordinator.async_get_sky_mask.await_count == 2
+    assert coordinator.device.send_stream_data.call_args.kwargs["rgb888_data"] == frame
+
+
+def test_saved_mask_is_ignored_in_pixel_mode() -> None:
+    coordinator = _build_sky_coordinator()
+    coordinator.selected_mask_id = "saved"
+    coordinator.device.start_stream = AsyncMock(return_value="session")
+    coordinator.device.send_stream_data = AsyncMock()
+    coordinator.async_get_sky_mask = AsyncMock()
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+    asyncio.run(entity._async_start_stream(_build_stream_config()))
+    asyncio.run(entity._async_send_stream_data("session", b"\x01\x02\x03"))
+    coordinator.async_get_sky_mask.assert_not_awaited()
+    coordinator.device.send_stream_data.assert_awaited_once_with(
+        session_id="session", rgb888_data=b"\x01\x02\x03"
+    )
+
+
+def test_missing_saved_mask_does_not_send_unmasked_frame() -> None:
+    from custom_components.lametric_hass_local.sky_layout import parse_layout
+
+    coordinator = _build_sky_coordinator()
+    coordinator.selected_mask_id = "missing"
+    coordinator.device.start_stream = AsyncMock(return_value="session")
+    coordinator.device.send_stream_data = AsyncMock()
+    coordinator.async_get_sky_layout = AsyncMock(return_value=parse_layout(_layout()))
+    coordinator.async_get_sky_mask = AsyncMock(
+        side_effect=HomeAssistantError("Unknown SKY mask")
+    )
+    coordinator.stream_state = MagicMock()
+    coordinator.stream_state.canvas.triangle.size.width = 2
+    coordinator.stream_state.canvas.triangle.size.height = 2
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+    config = StreamConfig.from_dict(
+        {
+            "fill_type": "tile",
+            "render_mode": "triangle",
+            "post_process": {"type": "none"},
+        }
+    )
+    asyncio.run(entity._async_start_stream(config))
+    with pytest.raises(HomeAssistantError, match="Unknown SKY mask"):
+        asyncio.run(entity._async_send_stream_data("session", bytes(12)))
+    coordinator.device.send_stream_data.assert_not_awaited()
 
 
 def test_send_stream_data_uses_custom_api_error_message() -> None:

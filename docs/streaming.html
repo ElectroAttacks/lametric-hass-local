@@ -24,6 +24,7 @@
             <div class="section-label section-label-link section-label-active"><a href="streaming.html">Streaming (SKY)</a></div>
             <ul>
                 <li><a href="streaming.html#light-attributes">Light attributes</a></li>
+                <li><a href="streaming.html#sky-layout">Layout and masks</a></li>
                 <li><a href="streaming.html#start-stream">start_stream</a></li>
                 <li><a href="streaming.html#send-frames">send_stream_data</a></li>
                 <li><a href="streaming.html#stop-stream">stop_stream</a></li>
@@ -82,10 +83,43 @@
 
                 <div class="warning">
                     <strong>SKY only</strong>
-                    All three services return an error when called on non-SKY devices. The Light entity is only
+                    The streaming services target the SKY Light entity, which is only
                     created for SKY models in the first place &#8212; see <a href="entities.html#light">Light
                         entity</a>.
                 </div>
+            </section>
+
+            <section id="sky-layout">
+                <h2>Layout and masks</h2>
+                <p>Call <code>lametric_hass_local.get_sky_layout</code> for the target light and save the
+                    response. It contains <code>pixel</code> and <code>triangle</code> grids with
+                    <code>width</code>, <code>height</code> and panel polygons; <code>frame</code> is the
+                    optional pixel-grid content rectangle. Coordinates start at the upper left, with x increasing
+                    right and y increasing down. RGB frames are row-major.</p>
+                <p>Call <code>lametric_hass_local.get_sky_masks</code> to obtain the device's available
+                    <code>masks</code> as ID and name pairs. The private API must be paired and reachable.
+                    Mask artwork is loaded from the local SKY on demand, not bundled with the integration.
+                    Layouts and masks are cached temporarily and refreshed after five minutes.</p>
+                <p>The <strong>SKY layout preview</strong> image entity shows the layout and the selected
+                    streaming mask. The <strong>Streaming mask</strong> select offers the device's masks and
+                    <em>None</em>; this choice is stored per SKY. It does not change the device's app settings
+                    or start a stream, and applies to frames sent by this integration's
+                    <code>send_stream_data</code> service, not external UDP senders. The image is schematic,
+                    not a live feed: colors are illustrative and
+                    the actual streaming canvas can aggregate mask facets differently.</p>
+                <p>Use standard dashboard cards for the preview and selection:</p>
+                <pre><code>type: vertical-stack
+cards:
+  - type: picture-entity
+    entity: image.lametric_sky_layout_preview
+    show_state: false
+    fit_mode: contain
+  - type: entities
+    entities:
+      - select.lametric_streaming_mask</code></pre>
+                <p>Replace the entity IDs with those assigned to your device. If a selected mask cannot be
+                    loaded, the layout remains visible and the preview's <code>preview_status</code>
+                    attribute reports the problem. Without a layout the image is unavailable.</p>
             </section>
 
             <!-- Light entity attributes -->
@@ -114,7 +148,7 @@
                         <tr>
                             <td><code>canvas_triangle</code></td>
                             <td>Object with <code>width</code> and <code>height</code> for triangle render mode
-                                (typically twice the pixel dimensions).</td>
+                                (which can differ from the pixel dimensions).</td>
                         </tr>
                     </tbody>
                 </table>
@@ -326,9 +360,9 @@ data:
                     need to supply the <code>session_id</code> and the pixel data.</p>
 
                 <div class="note">
-                    <strong>No HTTP call</strong>
-                    Unlike all other services, <code>send_stream_data</code> does <strong>not</strong> call an
-                    HTTP API endpoint. It sends a raw UDP datagram directly to the device's streaming port.
+                    <strong>Frame transport</strong>
+                    Frames are sent as UDP datagrams. The client may read stream state over HTTP; enabling a
+                    mask or clock also requires the local private API for the layout and mask data.
                 </div>
 
                 <h3>Fields</h3>
@@ -357,8 +391,33 @@ data:
                                 must match <code>canvas_width &times; canvas_height</code> &#8212; read these from
                                 the Light entity's <a href="#light-attributes">stream attributes</a>.</td>
                         </tr>
+                        <tr>
+                            <td><code>mask</code></td>
+                            <td>no</td>
+                            <td>string</td>
+                            <td>Overrides the selected streaming mask with an ID from
+                                <code>get_sky_masks</code>; <code>-1</code> explicitly disables it for this
+                                frame. A selected mask is applied by default only in triangle mode. Explicit
+                                masks in pixel mode, invalid IDs and incompatible sessions fail.</td>
+                        </tr>
+                        <tr>
+                            <td><code>clock</code></td>
+                            <td>no</td>
+                            <td>boolean</td>
+                            <td>Draw the current time in the Home Assistant time zone over the frame, after
+                                applying the mask. Only incoming frames are rendered.</td>
+                        </tr>
+                        <tr>
+                            <td><code>clock_color</code></td>
+                            <td>no</td>
+                            <td><code>[R, G, B]</code></td>
+                            <td>Clock color, default white. Requires <code>clock</code> to be enabled.</td>
+                        </tr>
                     </tbody>
                 </table>
+                <p>Mask and clock rendering require a stream started by this integration, valid canvas
+                    dimensions and a complete frame. Restart the stream after an integration reload. The
+                    preview shows the selected mask, not per-frame overrides, even while pixel mode is active.</p>
 
                 <h3>Example</h3>
                 <pre><code>service: lametric_hass_local.send_stream_data

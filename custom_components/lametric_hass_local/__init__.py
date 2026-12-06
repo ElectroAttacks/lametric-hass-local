@@ -14,7 +14,7 @@ from homeassistant.helpers.typing import ConfigType
 from lametric import DeviceModels
 
 from .const import CONF_PRIVATE_KEY, DOMAIN, ISSUE_PRIVATE_API_NOT_PAIRED, PLATFORMS
-from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
+from .coordinator import LaMetricConfigEntry, LaMetricCoordinator, sky_mask_store
 from .services import async_setup_services
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -36,6 +36,8 @@ async def async_setup_entry(
     coordinator = LaMetricCoordinator(hass, config_entry)
 
     await coordinator.async_config_entry_first_refresh()
+    if coordinator.data.model == DeviceModels.SKY:
+        await coordinator.async_load_mask_selection()
 
     config_entry.runtime_data = coordinator
 
@@ -102,3 +104,10 @@ async def async_unload_entry(
         await notify_async_reload(hass, DOMAIN)
 
     return unload_ok
+
+
+async def async_remove_entry(
+    hass: HomeAssistant, config_entry: LaMetricConfigEntry
+) -> None:
+    """Remove only this entry's saved streaming mask selection."""
+    await sky_mask_store(hass, config_entry.entry_id).async_remove()

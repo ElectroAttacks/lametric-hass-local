@@ -119,6 +119,24 @@
                 "name": "Vorherige App"
             }
         },
+        "image": {
+            "sky_preview": {
+                "name": "SKY-Layoutvorschau",
+                "attributes": {
+                    "selected_mask_id": {
+                        "name": "Ausgew\u00e4hlte Masken-ID"
+                    },
+                    "preview_status": {
+                        "name": "Vorschau-Status",
+                        "state": {
+                            "loading": "Wird geladen",
+                            "layout_unavailable": "Layout nicht verf\u00fcgbar",
+                            "mask_unavailable": "Maske nicht verf\u00fcgbar"
+                        }
+                    }
+                }
+            }
+        },
         "light": {},
         "number": {
             "brightness": {
@@ -141,6 +159,25 @@
             },
             "region": {
                 "name": "Region"
+            },
+            "stream_mask": {
+                "name": "Streaming-Maske",
+                "state": {
+                    "none": "Keine"
+                },
+                "attributes": {
+                    "selected_mask_id": {
+                        "name": "Ausgew\u00e4hlte Masken-ID"
+                    },
+                    "mask_status": {
+                        "name": "Maskenstatus",
+                        "state": {
+                            "loading": "Wird geladen",
+                            "mask_catalog_unavailable": "Maskenkatalog nicht verf\u00fcgbar",
+                            "selected_mask_unavailable": "Ausgew\u00e4hlte Maske nicht verf\u00fcgbar"
+                        }
+                    }
+                }
             },
             "text_scroll_type": {
                 "name": "Text-Scroll-Animation"
@@ -182,9 +219,31 @@
             },
             "name": "Aktion ausl\u00f6sen"
         },
+        "get_sky_layout": {
+            "description": "Liefert das SKY-Panellayout in Pixel- und Dreieckskoordinaten.",
+            "fields": {},
+            "name": "SKY-Layout abrufen"
+        },
+        "get_sky_masks": {
+            "description": "Liefert die IDs und Namen der auf diesem SKY verf\u00fcgbaren Masken.",
+            "fields": {},
+            "name": "SKY-Masken abrufen"
+        },
         "send_stream_data": {
             "description": "Sendet einen RGB-Pixel-Datenframe an eine aktive Streaming-Sitzung.",
             "fields": {
+                "clock": {
+                    "description": "Zeichnet eine Uhr in der Home-Assistant-Zeitzone \u00fcber diesen Frame.",
+                    "name": "Uhr"
+                },
+                "clock_color": {
+                    "description": "Farbe der Uhr; standardm\u00e4\u00dfig wei\u00df.",
+                    "name": "Uhrfarbe"
+                },
+                "mask": {
+                    "description": "Streaming-Maske mit einer Masken-ID \u00fcberschreiben oder mit -1 deaktivieren; Masken nur im Dreiecksmodus.",
+                    "name": "Maske"
+                },
                 "rgb_data": {
                     "description": "Rohe RGB888-Pixeldaten als Liste von [R, G, B]-Tripeln.",
                     "name": "RGB-Daten"

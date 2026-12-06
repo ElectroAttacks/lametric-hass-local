@@ -165,6 +165,16 @@ stop_stream:
     entity:
       integration: lametric_hass_local
       domain: light
+get_sky_layout:
+  target:
+    entity:
+      integration: lametric_hass_local
+      domain: light
+get_sky_masks:
+  target:
+    entity:
+      integration: lametric_hass_local
+      domain: light
 send_stream_data:
   target:
     entity:
@@ -180,6 +190,19 @@ send_stream_data:
       example: "[[255,0,0],[0,255,0],[0,0,255],...]"
       selector:
         object:
+    clock:
+      required: false
+      default: false
+      selector:
+        boolean:
+    clock_color:
+      required: false
+      selector:
+        color_rgb:
+    mask:
+      required: false
+      selector:
+        text:
 set_screensaver:
   target:
     entity:

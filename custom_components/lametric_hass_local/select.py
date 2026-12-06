@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 import probatio as vol
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.const import EntityCategory, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
@@ -31,6 +32,7 @@ from .const import (
     CONF_SCREENSAVER_ENABLED,
     CONF_SCREENSAVER_MODE,
     CONF_SCREENSAVER_MODE_PARAMS,
+    LOGGER,
     SERVICE_SET_SCREENSAVER,
 )
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator, PrivateDeviceData
@@ -133,7 +135,12 @@ async def async_setup_entry(
             for description in SELECTS
             if description.available(coordinator.data)
         }
-        | {f"{serial_number}-{description.key}" for description in PRIVATE_SELECTS},
+        | {f"{serial_number}-{description.key}" for description in PRIVATE_SELECTS}
+        | (
+            {f"{serial_number}-stream_mask"}
+            if coordinator.data.model == DeviceModels.SKY
+            else set()
+        ),
     )
 
     async_add_entities(
@@ -148,6 +155,11 @@ async def async_setup_entry(
             )
             for description in PRIVATE_SELECTS
         ]
+        + (
+            [LaMetricStreamMaskSelect(coordinator)]
+            if coordinator.data.model == DeviceModels.SKY
+            else []
+        )
     )
 
     platform = async_get_current_platform()
@@ -163,6 +175,97 @@ async def async_setup_entry(
         },
         "_async_set_screensaver",
     )
+
+
+class LaMetricStreamMaskSelect(LaMetricEntity, SelectEntity):
+    """Choose the mask used by future streaming frames."""
+
+    _attr_translation_key = "stream_mask"
+    _attr_icon = "mdi:shape"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: LaMetricCoordinator) -> None:
+        """Initialize the dynamic choices."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.data.serial_number}-stream_mask"
+        self._choices: dict[str, str | None] = {"none": None}
+        self._catalog_error: str | None = "loading"
+        self._refresh_task: asyncio.Task[None] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Load the catalog without blocking entity properties."""
+        await super().async_added_to_hass()
+        self._schedule_refresh()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop an outstanding catalog refresh."""
+        if self._refresh_task is not None:
+            self._refresh_task.cancel()
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._schedule_refresh()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _schedule_refresh(self) -> None:
+        if self._refresh_task is None or self._refresh_task.done():
+            self._refresh_task = self.hass.async_create_task(self._async_refresh())
+
+    async def _async_refresh(self) -> None:
+        try:
+            masks = await self.coordinator.async_get_sky_masks()
+        except (LaMetricApiError, HomeAssistantError) as error:
+            LOGGER.warning("Could not load SKY mask catalog: %s", error)
+            self._choices = {"none": None}
+            self._catalog_error = "mask_catalog_unavailable"
+        else:
+            choices: dict[str, str | None] = {"none": None}
+            for mask in masks:
+                label = f"{mask['name']} ({mask['id']})"
+                base, suffix = label, 2
+                while label in choices:
+                    label = f"{base} [{suffix}]"
+                    suffix += 1
+                choices[label] = mask["id"]
+            self._choices = choices
+            self._catalog_error = None
+        self.async_write_ha_state()
+
+    @property
+    def options(self) -> list[str]:
+        """Return choices from the most recent catalog."""
+        return list(self._choices)
+
+    @property
+    def current_option(self) -> str | None:
+        """Return the option corresponding to the persisted ID."""
+        return next(
+            (
+                option
+                for option, identifier in self._choices.items()
+                if identifier == self.coordinator.selected_mask_id
+            ),
+            None,
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose a missing selection or catalog error without hiding it."""
+        status = self._catalog_error
+        if status is None and self.current_option is None:
+            status = "selected_mask_unavailable"
+        return {
+            "selected_mask_id": self.coordinator.selected_mask_id,
+            "mask_status": status,
+        }
+
+    async def async_select_option(self, option: str) -> None:
+        """Save the choice without changing the device's app settings."""
+        if option not in self._choices:
+            raise HomeAssistantError(f"Unknown streaming mask option: {option}")
+        await self.coordinator.async_set_mask_selection(self._choices[option])
 
 
 class LaMetricSelectEntity(LaMetricEntity, SelectEntity):

@@ -13,6 +13,7 @@ DOMAIN: Final = "lametric_hass_local"
 PLATFORMS = [
     Platform.BUTTON,
     Platform.LIGHT,  # SKY only – guarded by device model check in light.py
+    Platform.IMAGE,  # SKY layout preview
     Platform.NUMBER,
     Platform.SCENE,
     Platform.SENSOR,
@@ -71,6 +72,10 @@ CONF_SOUND: Final = "sound"
 CONF_STREAM_CONFIG: Final = "config"
 CONF_STREAM_SESSION_ID: Final = "session_id"
 CONF_STREAM_RGB_DATA: Final = "rgb_data"
+CONF_STREAM_CLOCK: Final = "clock"
+CONF_STREAM_CLOCK_COLOR: Final = "clock_color"
+CONF_STREAM_MASK: Final = "mask"
+STREAM_MASK_NONE: Final = "-1"
 
 
 # Screensaver service fields.
@@ -85,6 +90,8 @@ CONF_SETTINGS_CHANGES: Final = "changes"
 
 # Service identifiers – must match the keys in services.yaml.
 SERVICE_SEND_STREAM_DATA: Final = "send_stream_data"
+SERVICE_GET_SKY_LAYOUT: Final = "get_sky_layout"
+SERVICE_GET_SKY_MASKS: Final = "get_sky_masks"
 SERVICE_SET_SCREENSAVER: Final = "set_screensaver"
 SERVICE_SHOW_CHART: Final = "show_chart"
 SERVICE_SHOW_MESSAGE: Final = "show_message"

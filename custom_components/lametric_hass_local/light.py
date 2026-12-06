@@ -15,23 +15,32 @@ from homeassistant.components.light import (
 from homeassistant.components.light.const import ColorMode
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
     async_get_current_platform,
 )
+from homeassistant.util import dt as dt_util
 from homeassistant.util.color import brightness_to_value, value_to_brightness
 from lametric import (
     DeviceModels,
     StreamConfig,
 )
+from lametric.const import CanvasRenderMode
 
 from .const import (
+    CONF_STREAM_CLOCK,
+    CONF_STREAM_CLOCK_COLOR,
     CONF_STREAM_CONFIG,
+    CONF_STREAM_MASK,
     CONF_STREAM_RGB_DATA,
     CONF_STREAM_SESSION_ID,
+    SERVICE_GET_SKY_LAYOUT,
+    SERVICE_GET_SKY_MASKS,
     SERVICE_SEND_STREAM_DATA,
     SERVICE_START_STREAM,
     SERVICE_STOP_STREAM,
+    STREAM_MASK_NONE,
 )
 from .coordinator import (
     LaMetricConfigEntry,
@@ -39,6 +48,7 @@ from .coordinator import (
 )
 from .entity import LaMetricEntity, async_cleanup_stale_entities
 from .helpers import lametric_api_exception_handler
+from .sky_layout import render_clock
 
 BRIGHTNESS_SCALE = (1, 100)
 
@@ -169,6 +179,18 @@ async def async_setup_entry(
 
     platform = async_get_current_platform()
     platform.async_register_entity_service(
+        SERVICE_GET_SKY_LAYOUT,
+        {},
+        "_async_get_sky_layout",
+        supports_response=SupportsResponse.ONLY,
+    )
+    platform.async_register_entity_service(
+        SERVICE_GET_SKY_MASKS,
+        {},
+        "_async_get_sky_masks",
+        supports_response=SupportsResponse.ONLY,
+    )
+    platform.async_register_entity_service(
         SERVICE_START_STREAM,
         {vol.Required(CONF_STREAM_CONFIG): _coerce_stream_config},
         "_async_start_stream",
@@ -185,6 +207,9 @@ async def async_setup_entry(
         {
             vol.Required(CONF_STREAM_SESSION_ID): str,
             vol.Required(CONF_STREAM_RGB_DATA): _coerce_rgb_data,
+            vol.Optional(CONF_STREAM_CLOCK, default=False): bool,
+            vol.Optional(CONF_STREAM_CLOCK_COLOR): _coerce_rgb_triplet,
+            vol.Optional(CONF_STREAM_MASK): str,
         },
         "_async_send_stream_data",
     )
@@ -204,6 +229,8 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         self._attr_unique_id = f"{coordinator.data.serial_number}-{description.key}"
         self._attr_supported_color_modes = {ColorMode.BRIGHTNESS}
         self._attr_color_mode = ColorMode.BRIGHTNESS
+        self._stream_session_id: str | None = None
+        self._stream_render_mode: CanvasRenderMode | None = None
 
     def _brightness_scale(self) -> tuple[int, int]:
         """Return the brightness range currently enforced by the device."""
@@ -270,6 +297,17 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
 
         await self.coordinator.async_request_refresh()
 
+    @lametric_api_exception_handler
+    async def _async_get_sky_layout(self) -> dict[str, Any]:
+        """Return the validated layout of this SKY."""
+        layout = await self.coordinator.async_get_sky_layout()
+        return layout.as_dict()
+
+    @lametric_api_exception_handler
+    async def _async_get_sky_masks(self) -> dict[str, Any]:
+        """Return the available masks reported by this SKY."""
+        return {"masks": await self.coordinator.async_get_sky_masks()}
+
     @lametric_api_exception_handler(
         connection_error_message=(
             "Failed to connect to LaMetric device at {host} while starting the "
@@ -292,6 +330,8 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 ),
             }
 
+        self._stream_session_id = session_id
+        self._stream_render_mode = config.render_mode
         await self.coordinator.async_request_refresh()
 
         return {"success": True, "session_id": session_id}
@@ -308,6 +348,8 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
     async def _async_stop_stream(self) -> None:
         """Stop an active pixel-streaming session (SKY only)."""
         await self.coordinator.device.stop_stream()
+        self._stream_session_id = None
+        self._stream_render_mode = None
 
         await self.coordinator.async_request_refresh()
 
@@ -320,8 +362,78 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             "API error while sending pixel stream data to LaMetric device at {host}."
         ),
     )
-    async def _async_send_stream_data(self, session_id: str, rgb_data: bytes) -> None:
+    async def _async_send_stream_data(
+        self,
+        session_id: str,
+        rgb_data: bytes,
+        clock: bool = False,
+        clock_color: tuple[int, int, int] | None = None,
+        mask: str | None = None,
+    ) -> None:
         """Send RGB pixel data to an active streaming session (SKY only)."""
+        if clock_color is not None and not clock:
+            raise ServiceValidationError("clock_color requires clock to be enabled")
+        if mask == STREAM_MASK_NONE:
+            mask = None
+        elif mask is None and self.coordinator.selected_mask_id is not None:
+            if (
+                session_id != self._stream_session_id
+                or self._stream_render_mode is None
+            ):
+                raise ServiceValidationError(
+                    "Mask selection requires a stream started by this integration"
+                )
+            if self._stream_render_mode == CanvasRenderMode.TRIANGLE:
+                mask = self.coordinator.selected_mask_id
+        if clock or mask is not None:
+            if (
+                session_id != self._stream_session_id
+                or self._stream_render_mode is None
+            ):
+                raise ServiceValidationError(
+                    "Rendering requires a stream started by this integration"
+                )
+            if (
+                mask is not None
+                and self._stream_render_mode != CanvasRenderMode.TRIANGLE
+            ):
+                raise ServiceValidationError("Masks require triangle render mode")
+            stream = self.coordinator.stream_state
+            if stream is None:
+                raise ServiceValidationError("Stream canvas information is unavailable")
+            canvas = (
+                stream.canvas.triangle
+                if self._stream_render_mode == CanvasRenderMode.TRIANGLE
+                else stream.canvas.pixel
+            )
+            layout = await self.coordinator.async_get_sky_layout()
+            if len(rgb_data) != canvas.size.width * canvas.size.height * 3:
+                raise ServiceValidationError(
+                    "Frame size does not match the stream canvas"
+                )
+            if len(rgb_data) > 65535:
+                raise ServiceValidationError("Frame exceeds the LMSP size limit")
+            if mask is not None:
+                cells = await self.coordinator.async_get_sky_mask(
+                    mask, layout, canvas.size.width, canvas.size.height
+                )
+                output = bytearray(rgb_data)
+                for index, value in enumerate(cells):
+                    if not value:
+                        output[index * 3 : index * 3 + 3] = b"\0\0\0"
+                rgb_data = bytes(output)
+            if clock:
+                try:
+                    rgb_data = render_clock(
+                        rgb_data,
+                        canvas.size.width,
+                        canvas.size.height,
+                        layout,
+                        dt_util.now(),
+                        clock_color or (255, 255, 255),
+                    )
+                except ValueError as error:
+                    raise ServiceValidationError(str(error)) from error
         await self.coordinator.device.send_stream_data(
             session_id=session_id,
             rgb888_data=rgb_data,
