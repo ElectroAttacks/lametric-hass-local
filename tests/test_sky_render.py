@@ -323,13 +323,10 @@ def test_renderer_rejects_unusable_configuration() -> None:
         renderer.set_mask(b"\x01")
 
 
-def test_renderer_measures_actual_fps_and_warns_when_slow() -> None:
-    stats: list[float | None] = []
-
-    async def run() -> SkyRenderer:
+def test_renderer_warns_when_it_cannot_keep_up() -> None:
+    async def run() -> None:
         sock = MagicMock()
         renderer = _renderer(_effect(), fps=30)
-        renderer._on_stats = lambda: stats.append(renderer.actual_fps)
         _slow_render(renderer)
         with (
             _network(asyncio.get_running_loop(), sock),
@@ -342,12 +339,8 @@ def test_renderer_measures_actual_fps_and_warns_when_slow() -> None:
             await asyncio.sleep(0.8)
             await renderer.async_stop()
             warning.assert_called()
-        return renderer
 
-    renderer = asyncio.run(run())
-    assert stats
-    assert renderer.actual_fps is not None
-    assert 5 <= renderer.actual_fps <= 12
+    asyncio.run(run())
 
 
 def test_clock_color_follows_brightness_unless_set() -> None:

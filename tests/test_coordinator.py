@@ -759,3 +759,74 @@ def test_successful_fetch_resets_failures_and_clears_issues(
 
     assert coordinator._consecutive_connection_failures == 0
     assert mock_ir.async_delete_issue.call_count == 2
+
+
+def _paused_coordinator(
+    device_state: DeviceState, stream: Any
+) -> tuple[LaMetricCoordinator, DeviceState]:
+    sky_state = dc_replace(device_state, model=DeviceModels.SKY)
+    coordinator = _make_coordinator(
+        # The full poll would fail, so any state request would be noticed.
+        _FakeDevice(state=LaMetricConnectionError("busy"), apps={}, stream_state=stream)
+    )
+    coordinator.data = sky_state
+    coordinator.async_request_refresh = AsyncMock()  # type: ignore[method-assign]
+    return coordinator, sky_state
+
+
+def test_paused_poll_skips_the_full_poll_and_keeps_the_data(
+    device_state: DeviceState,
+) -> None:
+    stream = MagicMock(status="receiving")
+    coordinator, sky_state = _paused_coordinator(device_state, stream)
+    asyncio.run(coordinator.async_set_stream_polling_paused(True))
+
+    result = asyncio.run(coordinator._async_update_data())
+
+    assert result is sky_state
+    assert coordinator.stream_state is stream
+    coordinator.async_request_refresh.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+def test_paused_poll_only_warns_when_the_stream_check_fails(
+    device_state: DeviceState,
+) -> None:
+    coordinator, sky_state = _paused_coordinator(
+        device_state, LaMetricConnectionError("busy")
+    )
+    coordinator.stream_state = MagicMock()
+    asyncio.run(coordinator.async_set_stream_polling_paused(True))
+
+    with patch(
+        "custom_components.lametric_hass_local.coordinator.LOGGER.warning"
+    ) as warning:
+        assert asyncio.run(coordinator._async_update_data()) is sky_state
+        assert asyncio.run(coordinator._async_update_data()) is sky_state
+
+    warning.assert_called_once()
+    assert coordinator.stream_state is not None
+
+
+def test_paused_poll_warns_when_the_device_is_not_receiving(
+    device_state: DeviceState,
+) -> None:
+    coordinator, _ = _paused_coordinator(device_state, MagicMock(status="stopped"))
+    asyncio.run(coordinator.async_set_stream_polling_paused(True))
+
+    with patch(
+        "custom_components.lametric_hass_local.coordinator.LOGGER.warning"
+    ) as warning:
+        asyncio.run(coordinator._async_update_data())
+
+    warning.assert_called_once()
+
+
+def test_resuming_polling_requests_a_full_refresh(device_state: DeviceState) -> None:
+    coordinator, _ = _paused_coordinator(device_state, MagicMock(status="receiving"))
+    asyncio.run(coordinator.async_set_stream_polling_paused(True))
+    asyncio.run(coordinator.async_set_stream_polling_paused(True))
+    asyncio.run(coordinator.async_set_stream_polling_paused(False))
+    asyncio.run(coordinator.async_set_stream_polling_paused(False))
+
+    assert not coordinator.stream_polling_paused
+    coordinator.async_request_refresh.assert_awaited_once()  # type: ignore[attr-defined]

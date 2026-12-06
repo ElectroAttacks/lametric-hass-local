@@ -362,15 +362,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             return {}
 
         renderer = (
-            {
-                "renderer_effect": self._renderer_effect_name,
-                "renderer_fps": self._renderer.fps,
-                "renderer_actual_fps": (
-                    None
-                    if self._renderer.actual_fps is None
-                    else round(self._renderer.actual_fps, 1)
-                ),
-            }
+            {"renderer_effect": self._renderer_effect_name}
             if self._renderer is not None
             else {}
         )
@@ -542,7 +534,6 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 version=int(str(stream.version.major)),
                 session_id=session_id,
                 on_stopped=self._renderer_stopped,
-                on_stats=self.async_write_ha_state,
                 **prepared,
             )
         except ValueError as error:
@@ -550,22 +541,30 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         await renderer.async_start()
         self._renderer = renderer
         self._renderer_effect_name = name
+        # The device answers its HTTP API too slowly while it receives frames.
+        await self.coordinator.async_set_stream_polling_paused(True)
 
     @callback
     def _renderer_stopped(self) -> None:
         """Forget a renderer that ended on its own."""
         self._renderer = None
         self.async_write_ha_state()
+        self.hass.async_create_task(
+            self.coordinator.async_set_stream_polling_paused(False)
+        )
 
-    async def _async_stop_renderer(self) -> None:
-        """Stop the background renderer, if any."""
+    async def _async_stop_renderer(self, *, resume: bool = True) -> None:
+        """Stop the background renderer, if any, and resume polling."""
         renderer, self._renderer = self._renderer, None
         if renderer is not None:
             await renderer.async_stop()
+            if resume:
+                await self.coordinator.async_set_stream_polling_paused(False)
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop rendering when the entity goes away."""
-        await self._async_stop_renderer()
+        await self._async_stop_renderer(resume=False)
+        self.coordinator.stream_polling_paused = False
         await super().async_will_remove_from_hass()
 
     @lametric_api_exception_handler(
@@ -579,10 +578,11 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
     )
     async def _async_stop_stream(self) -> None:
         """Stop an active pixel-streaming session (SKY only)."""
-        await self._async_stop_renderer()
+        await self._async_stop_renderer(resume=False)
         await self.coordinator.device.stop_stream()
         self._stream_session_id = None
         self._stream_render_mode = None
+        await self.coordinator.async_set_stream_polling_paused(False)
 
         await self.coordinator.async_request_refresh()
 

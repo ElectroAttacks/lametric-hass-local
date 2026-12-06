@@ -5,6 +5,7 @@ import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace as dc_replace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import probatio as vol
@@ -62,6 +63,7 @@ def _build_sky_coordinator() -> MagicMock:
     coordinator = MagicMock()
     coordinator.data = _build_device_state(model=DeviceModels.SKY)
     coordinator.stream_state = None
+    coordinator.async_set_stream_polling_paused = AsyncMock()
     coordinator.selected_mask_id = None
     coordinator.last_update_success = True
     coordinator.device.host = "192.168.1.100"
@@ -468,13 +470,51 @@ def test_start_stream_with_renderer_runs_and_stop_stream_stops_it() -> None:
         assert kwargs["port"] == 1234
         assert (kwargs["effect"].width, kwargs["effect"].height) == (6, 2)
         renderer.return_value.async_start.assert_called_once_with()
-        assert entity.extra_state_attributes["renderer_effect"] == "gradient"
+        attributes = entity.extra_state_attributes
+        assert attributes["renderer_effect"] == "gradient"
+        assert not [key for key in attributes if "fps" in key]
+        coordinator.async_set_stream_polling_paused.assert_awaited_once_with(True)
 
         renderer.return_value.async_stop = AsyncMock()
         asyncio.run(entity._async_stop_stream())
         renderer.return_value.async_stop.assert_awaited_once()
         coordinator.device.stop_stream.assert_awaited_once()
         assert "renderer_effect" not in entity.extra_state_attributes
+        assert coordinator.async_set_stream_polling_paused.await_args_list[-1] == call(
+            False
+        )
+
+
+def test_renderer_ending_on_its_own_resumes_polling() -> None:
+    entity, coordinator = _stream_entity()
+    created: list[Any] = []
+    hass = MagicMock()
+    hass.async_create_task = created.append
+    entity.hass = hass
+    with _patched_renderer(), patch.object(entity, "async_write_ha_state"):
+        asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
+        entity._renderer_stopped()
+    assert entity._renderer is None
+    assert len(created) == 1
+    asyncio.run(created[0])
+    assert coordinator.async_set_stream_polling_paused.await_args_list[-1] == call(
+        False
+    )
+
+
+def test_removing_the_entity_stops_the_renderer_and_unpauses_polling() -> None:
+    entity, coordinator = _stream_entity()
+    with _patched_renderer() as renderer:
+        asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
+        renderer.return_value.async_stop = AsyncMock()
+        with patch(
+            "homeassistant.helpers.update_coordinator.CoordinatorEntity"
+            ".async_will_remove_from_hass",
+            new_callable=AsyncMock,
+        ):
+            asyncio.run(entity.async_will_remove_from_hass())
+        renderer.return_value.async_stop.assert_awaited_once()
+    assert coordinator.stream_polling_paused is False
 
 
 def test_start_stream_with_renderer_loads_selected_mask_and_clock() -> None:
@@ -578,6 +618,7 @@ def test_unreachable_device_stops_the_stream_again() -> None:
     coordinator.device.stop_stream.assert_awaited_once()
     assert entity._stream_session_id is None
     assert entity._renderer is None
+    coordinator.async_set_stream_polling_paused.assert_not_awaited()
 
 
 def test_failed_renderer_start_stops_the_stream() -> None:

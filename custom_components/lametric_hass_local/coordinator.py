@@ -101,6 +101,8 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             session=async_get_clientsession(hass),
         )
         self.stream_state = None
+        self.stream_polling_paused = False
+        self._stream_check_failed = False
         self.apps = {}
         self.private_data = None
         self._last_apps_refresh = None
@@ -134,12 +136,51 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         can prompt the user to re-enter credentials. Maps other API errors to
         UpdateFailed so the coordinator can retry on the next poll interval.
         """
+        if self.stream_polling_paused and self.data is not None:
+            await self._async_check_stream()
+            return self.data
+
+        started = monotonic()
         device_state = await self._async_fetch_device_state()
+        LOGGER.debug("Polled %s in %.2f s", self.device.host, monotonic() - started)
         await self._async_refresh_apps_if_needed()
         await self._async_refresh_stream_state(device_state)
         await self._async_refresh_private_data_if_needed(device_state)
 
         return device_state
+
+    async def async_set_stream_polling_paused(self, paused: bool) -> None:
+        """Pause the full poll while a renderer keeps the device busy streaming.
+
+        The device answers its HTTP API too slowly under the stream, so a full
+        poll would time out and mark every entity unavailable.
+        """
+        if paused == self.stream_polling_paused:
+            return
+        self.stream_polling_paused = paused
+        self._stream_check_failed = False
+        if not paused:
+            await self.async_request_refresh()
+
+    async def _async_check_stream(self) -> None:
+        """Check the stream while polling is paused; never fail the coordinator."""
+        try:
+            stream = await self.device.stream_state
+        except (LaMetricApiError, TimeoutError, aiohttp.ClientError) as error:
+            if not self._stream_check_failed:
+                LOGGER.warning(
+                    "Could not check the stream of %s: %s", self.device.host, error
+                )
+            self._stream_check_failed = True
+            return
+        self._stream_check_failed = False
+        self.stream_state = stream
+        if str(stream.status) != "receiving":
+            LOGGER.warning(
+                "%s reports stream status %s while a renderer is running",
+                self.device.host,
+                stream.status,
+            )
 
     async def async_get_sky_layout(self) -> SkyLayout:
         """Return a recent validated layout, fetching it on demand."""

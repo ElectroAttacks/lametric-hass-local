@@ -427,6 +427,15 @@ data:
                     individual facets can be masked. Frames exceeding the UDP datagram size limit are
                     rejected.</p>
 
+                <div class="tip">
+                    <strong>Polling during rendering</strong>
+                    While a background renderer runs, the device is too busy to answer its HTTP API in time.
+                    The integration therefore pauses its regular 30&nbsp;s poll and only checks the stream
+                    status instead; a failed check or a status other than <code>receiving</code> is logged as a
+                    warning and entities stay available. Display values such as brightness are refreshed again
+                    after <code>stop_stream</code> or when the renderer ends.
+                </div>
+
                 <h3>Example: renderer with live updates</h3>
                 <pre><code>service: lametric_hass_local.start_stream
 target:
