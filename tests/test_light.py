@@ -2,6 +2,8 @@
 
 import asyncio
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace as dc_replace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -410,6 +412,13 @@ def _stream_entity(
     return entity, coordinator
 
 
+@contextmanager
+def _patched_renderer() -> Iterator[MagicMock]:
+    with patch("custom_components.lametric_hass_local.light.SkyRenderer") as renderer:
+        renderer.return_value.async_start = AsyncMock()
+        yield renderer
+
+
 def _triangle_config() -> StreamConfig:
     return StreamConfig.from_dict(
         {
@@ -448,7 +457,7 @@ def test_renderer_option_coercers_reject_bad_inputs() -> None:
 
 def test_start_stream_with_renderer_runs_and_stop_stream_stops_it() -> None:
     entity, coordinator = _stream_entity()
-    with patch("custom_components.lametric_hass_local.light.SkyRenderer") as renderer:
+    with _patched_renderer() as renderer:
         result = asyncio.run(
             entity._async_start_stream(_triangle_config(), _renderer_options(fps=20))
         )
@@ -472,7 +481,7 @@ def test_start_stream_with_renderer_loads_selected_mask_and_clock() -> None:
     entity, coordinator = _stream_entity(width=48, height=48)
     coordinator.selected_mask_id = "lines"
     coordinator.async_get_sky_mask = AsyncMock(return_value=bytes(96 * 96))
-    with patch("custom_components.lametric_hass_local.light.SkyRenderer") as renderer:
+    with _patched_renderer() as renderer:
         asyncio.run(
             entity._async_start_stream(
                 _triangle_config(),
@@ -518,7 +527,7 @@ def test_start_stream_rejects_oversized_renderer_frame() -> None:
 
 def test_update_stream_renderer_merges_options() -> None:
     entity, coordinator = _stream_entity()
-    with patch("custom_components.lametric_hass_local.light.SkyRenderer") as renderer:
+    with _patched_renderer() as renderer:
         asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
         running = renderer.return_value
         running.running = True
@@ -554,6 +563,21 @@ def test_update_stream_renderer_requires_running_renderer() -> None:
     entity, _ = _stream_entity()
     with pytest.raises(ServiceValidationError, match="No renderer is running"):
         asyncio.run(entity._async_update_stream_renderer(fps=5))
+
+
+def test_unreachable_device_stops_the_stream_again() -> None:
+    entity, coordinator = _stream_entity()
+    with _patched_renderer() as renderer:
+        renderer.return_value.async_start.side_effect = HomeAssistantError(
+            "unreachable"
+        )
+        with pytest.raises(HomeAssistantError, match="unreachable"):
+            asyncio.run(
+                entity._async_start_stream(_triangle_config(), _renderer_options())
+            )
+    coordinator.device.stop_stream.assert_awaited_once()
+    assert entity._stream_session_id is None
+    assert entity._renderer is None
 
 
 def test_failed_renderer_start_stops_the_stream() -> None:

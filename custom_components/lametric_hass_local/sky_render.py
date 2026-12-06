@@ -95,7 +95,7 @@ class SkyRenderer:
             raise ValueError("Invalid stream session ID")
         self._hass = hass
         self._effect = effect
-        self._address = (host, port)
+        self._host, self._port = host, port
         self._size = (effect.width, effect.height)
         check_frame_size(effect.width, effect.height)
         length = effect.width * effect.height * 3
@@ -200,12 +200,29 @@ class SkyRenderer:
             self._clock_solid = (color, Image.new("RGB", self._size, color))
         return Image.composite(self._clock_solid[1], frame, self._clock_alpha)
 
-    def async_start(self) -> None:
-        """Open the socket and start the background task."""
+    async def async_start(self) -> None:
+        """Resolve the device once, connect a UDP socket and start sending."""
         if self.running:
             return
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setblocking(False)
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.getaddrinfo(
+                self._host, self._port, family=socket.AF_INET, type=socket.SOCK_DGRAM
+            )
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        except OSError as error:
+            raise HomeAssistantError(
+                f"Cannot resolve the SKY at {self._host}: {error}"
+            ) from error
+        try:
+            sock.setblocking(False)
+            # Connecting only fixes the peer; nothing is resolved per frame.
+            sock.connect(infos[0][4])
+        except OSError as error:
+            sock.close()
+            raise HomeAssistantError(
+                f"Cannot reach the SKY at {self._host}: {error}"
+            ) from error
         self._socket = sock
         self._task = self._hass.async_create_background_task(
             self._run(sock), "lametric_hass_local sky renderer"
@@ -233,9 +250,12 @@ class SkyRenderer:
             while True:
                 try:
                     packet = self._header + self.render(monotonic())
-                    await loop.sock_sendto(sock, packet, self._address)
+                    sock.send(packet)
                     failures = 0
                     window_frames += 1
+                except BlockingIOError:
+                    # Send buffer full: drop the frame like any lost UDP datagram.
+                    pass
                 except OSError as error:
                     failures += 1
                     if failures == 1:

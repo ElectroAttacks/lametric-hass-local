@@ -15,7 +15,7 @@ from homeassistant.components.light import (
 from homeassistant.components.light.const import ColorMode
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, SupportsResponse, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
     async_get_current_platform,
@@ -454,8 +454,8 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
 
         if prepared is not None:
             try:
-                self._start_renderer(session_id, prepared)
-            except ValueError, ServiceValidationError:
+                await self._start_renderer(session_id, prepared)
+            except ValueError, HomeAssistantError:
                 await self.coordinator.device.stop_stream()
                 self._stream_session_id = None
                 self._stream_render_mode = None
@@ -526,7 +526,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             "mask": cells,
         }
 
-    def _start_renderer(self, session_id: str, prepared: dict[str, Any]) -> None:
+    async def _start_renderer(self, session_id: str, prepared: dict[str, Any]) -> None:
         """Create and start the background renderer for a freshly started stream."""
         stream = self.coordinator.stream_state
         if stream is None:
@@ -547,7 +547,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             )
         except ValueError as error:
             raise ServiceValidationError(str(error)) from error
-        renderer.async_start()
+        await renderer.async_start()
         self._renderer = renderer
         self._renderer_effect_name = name
 

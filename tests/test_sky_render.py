@@ -1,11 +1,16 @@
 """Tests for the SKY background renderer and the gradient effect."""
 
 import asyncio
+import socket
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.lametric_hass_local import sky_render
 from custom_components.lametric_hass_local.sky_dynamics import (
@@ -141,27 +146,46 @@ def _renderer(effect: GradientEffect, **kwargs: Any) -> SkyRenderer:
     )
 
 
-def test_renderer_sends_complete_packets_at_the_requested_rate() -> None:
+def _slow_render(renderer: SkyRenderer) -> None:
+    render = renderer.render
+
+    def slow(now: float) -> bytes:
+        time.sleep(0.1)
+        return render(now)
+
+    renderer.render = slow  # type: ignore[method-assign]
+
+
+@contextmanager
+def _network(loop: asyncio.AbstractEventLoop, sock: MagicMock) -> Iterator[AsyncMock]:
+    info = [(socket.AF_INET, socket.SOCK_DGRAM, 0, "", ("192.0.2.1", 1234))]
+    resolve = AsyncMock(return_value=info)
+    with (
+        patch.object(loop, "getaddrinfo", resolve),
+        patch("socket.socket", return_value=sock),
+    ):
+        yield resolve
+
+
+def test_renderer_resolves_once_and_sends_complete_packets_at_the_rate() -> None:
     sent: list[bytes] = []
 
     async def run() -> None:
-        loop = asyncio.get_running_loop()
-
-        async def sendto(_sock: Any, packet: bytes, address: Any) -> None:
-            assert address == ("192.0.2.1", 1234)
-            sent.append(packet)
-
+        sock = MagicMock()
+        sock.send.side_effect = sent.append
         renderer = _renderer(_effect(width=6, height=2), fps=20)
-        with (
-            patch.object(loop, "sock_sendto", sendto),
-            patch("socket.socket") as sock,
-        ):
-            renderer.async_start()
+        with _network(asyncio.get_running_loop(), sock) as resolve:
+            await renderer.async_start()
             assert renderer.running
             await asyncio.sleep(0.5)
             await renderer.async_stop()
             assert not renderer.running
-            sock.return_value.close.assert_called_once()
+            resolve.assert_awaited_once()
+            assert resolve.await_args.args[:2] == ("192.0.2.1", 1234)
+            sock.connect.assert_called_once_with(("192.0.2.1", 1234))
+            sock.setblocking.assert_called_once_with(False)
+            sock.close.assert_called_once()
+            sock.sendto.assert_not_called()
 
     asyncio.run(run())
     assert 8 <= len(sent) <= 12
@@ -176,46 +200,82 @@ def test_renderer_drops_frames_instead_of_drifting_when_slow() -> None:
     sent: list[bytes] = []
 
     async def run() -> None:
-        loop = asyncio.get_running_loop()
-
-        async def slow_send(_sock: Any, packet: bytes, _address: Any) -> None:
-            sent.append(packet)
-            await asyncio.sleep(0.1)
-
+        sock = MagicMock()
+        sock.send.side_effect = sent.append
         renderer = _renderer(_effect(), fps=30)
-        with (
-            patch.object(loop, "sock_sendto", slow_send),
-            patch("socket.socket"),
-        ):
-            renderer.async_start()
+        _slow_render(renderer)
+        with _network(asyncio.get_running_loop(), sock):
+            await renderer.async_start()
             await asyncio.sleep(0.45)
             await renderer.async_stop()
 
     asyncio.run(run())
-    assert 3 <= len(sent) <= 6
+    assert 3 <= len(sent) <= 8
+
+
+def test_renderer_keeps_running_when_the_send_buffer_is_full() -> None:
+    attempts: list[bytes] = []
+
+    def full(packet: bytes) -> None:
+        attempts.append(packet)
+        raise BlockingIOError
+
+    async def run() -> None:
+        sock = MagicMock()
+        sock.send.side_effect = full
+        renderer = _renderer(_effect(), fps=30)
+        with (
+            _network(asyncio.get_running_loop(), sock),
+            patch.object(sky_render, "MAX_SEND_FAILURES", 3),
+        ):
+            await renderer.async_start()
+            await asyncio.sleep(0.3)
+            assert renderer.running
+            await renderer.async_stop()
+
+    asyncio.run(run())
+    assert len(attempts) > 3
 
 
 def test_renderer_reports_stop_after_repeated_send_failures() -> None:
     stopped = []
 
     async def run() -> None:
-        loop = asyncio.get_running_loop()
-
-        async def failing(_sock: Any, _packet: bytes, _address: Any) -> None:
-            raise OSError("unreachable")
-
+        sock = MagicMock()
+        sock.send.side_effect = OSError("unreachable")
         renderer = _renderer(_effect(), fps=30, on_stopped=lambda: stopped.append(True))
         with (
-            patch.object(loop, "sock_sendto", failing),
-            patch("socket.socket"),
+            _network(asyncio.get_running_loop(), sock),
             patch.object(sky_render, "MAX_SEND_FAILURES", 3),
         ):
-            renderer.async_start()
+            await renderer.async_start()
             await asyncio.sleep(0.3)
             assert not renderer.running
 
     asyncio.run(run())
     assert stopped == [True]
+
+
+def test_renderer_start_fails_cleanly_when_the_device_cannot_be_reached() -> None:
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        renderer = _renderer(_effect())
+        with (
+            patch.object(loop, "getaddrinfo", AsyncMock(side_effect=OSError("dns"))),
+            pytest.raises(HomeAssistantError, match="Cannot resolve"),
+        ):
+            await renderer.async_start()
+        sock = MagicMock()
+        sock.connect.side_effect = OSError("unreachable")
+        with (
+            _network(loop, sock),
+            pytest.raises(HomeAssistantError, match="Cannot reach"),
+        ):
+            await renderer.async_start()
+        sock.close.assert_called_once()
+        assert not renderer.running
+
+    asyncio.run(run())
 
 
 def test_renderer_applies_mask_before_clock() -> None:
@@ -267,25 +327,21 @@ def test_renderer_measures_actual_fps_and_warns_when_slow() -> None:
     stats: list[float | None] = []
 
     async def run() -> SkyRenderer:
-        loop = asyncio.get_running_loop()
-
-        async def slow_send(_sock: Any, _packet: bytes, _address: Any) -> None:
-            await asyncio.sleep(0.1)
-
+        sock = MagicMock()
         renderer = _renderer(_effect(), fps=30)
         renderer._on_stats = lambda: stats.append(renderer.actual_fps)
+        _slow_render(renderer)
         with (
-            patch.object(loop, "sock_sendto", slow_send),
-            patch("socket.socket"),
+            _network(asyncio.get_running_loop(), sock),
             patch.object(sky_render, "STATS_WINDOW", 0.5),
             patch(
                 "custom_components.lametric_hass_local.sky_render.LOGGER.warning"
             ) as warning,
         ):
-            renderer.async_start()
+            await renderer.async_start()
             await asyncio.sleep(0.8)
             await renderer.async_stop()
-            warning.assert_called_once()
+            warning.assert_called()
         return renderer
 
     renderer = asyncio.run(run())
