@@ -10,6 +10,7 @@ from typing import Any, Self, cast, override
 import probatio as vol
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
@@ -200,6 +201,18 @@ class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
 
         return await self.async_step_manual()
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Start the flow to update the host and/or API key of an entry.
+
+        Unlike reauth, this also shows the host field - prefilled with the
+        current value - so a device that moved to a new IP outside of DHCP
+        discovery's reach can be fixed without removing and re-adding it.
+        """
+
+        return await self.async_step_manual()
+
     async def async_step_manual(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -250,6 +263,11 @@ class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
         if not self.discovered and self.source != SOURCE_REAUTH:
             schema = schema.extend({vol.Required(CONF_HOST): TextSelector()})
 
+            if self.source == SOURCE_RECONFIGURE:
+                schema = self.add_suggested_values_to_schema(
+                    schema, {CONF_HOST: self._get_reconfigure_entry().data[CONF_HOST]}
+                )
+
         return self.async_show_form(
             step_id="manual",
             data_schema=schema,
@@ -263,8 +281,8 @@ class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
         """Connect to the device, send a welcome notification, and persist the entry.
 
         Sends a notification on the device to confirm connectivity before
-        creating or updating the config entry. On reauth, reloads the existing
-        entry instead of creating a new one.
+        creating or updating the config entry. On reauth or reconfigure,
+        reloads the existing entry instead of creating a new one.
         """
 
         device = LaMetricDevice(
@@ -273,7 +291,11 @@ class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
 
         state = await device.state
 
-        if self.source != SOURCE_REAUTH:
+        if self.source == SOURCE_RECONFIGURE:
+            await self.async_set_unique_id(state.serial_number, raise_on_progress=False)
+            self._abort_if_unique_id_mismatch()
+
+        elif self.source != SOURCE_REAUTH:
             await self.async_set_unique_id(state.serial_number, raise_on_progress=False)
 
             self._abort_if_unique_id_configured(
@@ -297,6 +319,12 @@ class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
         if self.source == SOURCE_REAUTH:
             return self.async_update_reload_and_abort(
                 self._get_reauth_entry(),
+                data_updates={CONF_HOST: device.host, CONF_API_KEY: device.api_key},
+            )
+
+        if self.source == SOURCE_RECONFIGURE:
+            return self.async_update_reload_and_abort(
+                self._get_reconfigure_entry(),
                 data_updates={CONF_HOST: device.host, CONF_API_KEY: device.api_key},
             )
 

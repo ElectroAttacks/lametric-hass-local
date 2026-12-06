@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from awesomeversion import AwesomeVersion
 from homeassistant.components.update import UpdateDeviceClass, UpdateEntity
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import LOGGER
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
-from .entity import LaMetricEntity
+from .entity import LaMetricEntity, async_cleanup_stale_entities
 
 
 async def async_setup_entry(
@@ -24,6 +25,7 @@ async def async_setup_entry(
     """
 
     coordinator = config_entry.runtime_data
+    supported = coordinator.data.os_version >= AwesomeVersion("2.3.0")
 
     LOGGER.debug(
         "Update platform setup for %s: os_version=%r (strategy=%s)",
@@ -32,7 +34,14 @@ async def async_setup_entry(
         coordinator.data.os_version.strategy,
     )
 
-    if coordinator.data.os_version >= AwesomeVersion("2.3.0"):
+    async_cleanup_stale_entities(
+        hass,
+        config_entry,
+        Platform.UPDATE,
+        {f"{coordinator.data.serial_number}-update"} if supported else set(),
+    )
+
+    if supported:
         async_add_entities([LaMetricUpdate(coordinator)])
 
 

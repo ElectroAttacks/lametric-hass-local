@@ -139,6 +139,26 @@ def test_async_setup_entry_skips_non_sky_devices() -> None:
     add_entities.assert_not_called()
 
 
+def test_async_setup_entry_cleans_up_stale_light_for_non_sky_devices() -> None:
+    """A device no longer being a SKY should have its light entity removed.
+
+    Setup returns early for non-SKY devices, so cleanup must run before that
+    early return - otherwise a stale light entity would linger forever.
+    """
+    coordinator = MagicMock()
+    coordinator.data = _build_device_state(model=DeviceModels.TIME)
+    config_entry = MagicMock()
+    config_entry.runtime_data = coordinator
+
+    with patch(
+        "custom_components.lametric_hass_local.light.async_cleanup_stale_entities"
+    ) as mock_cleanup:
+        asyncio.run(async_setup_entry(MagicMock(), config_entry, MagicMock()))
+
+    mock_cleanup.assert_called_once()
+    assert mock_cleanup.call_args.args[3] == set()
+
+
 def test_async_setup_entry_adds_entity_and_registers_services() -> None:
     """SKY setup should add the light entity and entity services."""
     coordinator = _build_sky_coordinator()

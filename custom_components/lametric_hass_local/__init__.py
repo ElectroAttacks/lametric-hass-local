@@ -6,12 +6,13 @@ Button, Light (LaMetric SKY only), and Scene entity platforms.
 
 from homeassistant.components.notify.legacy import async_reload as notify_async_reload
 from homeassistant.const import CONF_NAME, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import discovery
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, PLATFORMS
+from .const import CONF_PRIVATE_KEY, DOMAIN, ISSUE_PRIVATE_API_NOT_PAIRED, PLATFORMS
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
 from .services import async_setup_services
 
@@ -37,6 +38,8 @@ async def async_setup_entry(
 
     config_entry.runtime_data = coordinator
 
+    _async_update_pairing_issue(hass, config_entry)
+
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
     hass.async_create_task(
@@ -50,6 +53,34 @@ async def async_setup_entry(
     )
 
     return True
+
+
+@callback
+def _async_update_pairing_issue(
+    hass: HomeAssistant, config_entry: LaMetricConfigEntry
+) -> None:
+    """Remind the user to pair the undocumented Private API, until they do.
+
+    The issue is purely informational and ignorable - most entities work
+    fine with the device API key alone - but it gives a reusable, discoverable
+    entry point to pair a device after the fact, via Settings > Repairs.
+    """
+    issue_id = f"{ISSUE_PRIVATE_API_NOT_PAIRED}_{config_entry.entry_id}"
+
+    if config_entry.data.get(CONF_PRIVATE_KEY):
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="private_api_not_paired",
+        config_entry_id=config_entry.entry_id,
+        data={"entry_id": config_entry.entry_id},
+    )
 
 
 async def async_unload_entry(

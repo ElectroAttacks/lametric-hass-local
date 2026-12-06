@@ -10,13 +10,13 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.const import PERCENTAGE, EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from lametric import DeviceState
 
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
-from .entity import LaMetricEntity
+from .entity import LaMetricEntity, async_cleanup_stale_entities
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -47,6 +47,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up LaMetric sensor entities for a config entry."""
     coordinator = config_entry.runtime_data
+    serial_number = coordinator.data.serial_number
+
+    async_cleanup_stale_entities(
+        hass,
+        config_entry,
+        Platform.SENSOR,
+        {f"{serial_number}-{description.key}" for description in SENSORS},
+    )
 
     async_add_entities(
         LaMetricSensorEntity(

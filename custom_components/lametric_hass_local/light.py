@@ -13,6 +13,7 @@ from homeassistant.components.light import (
     LightEntityDescription,
 )
 from homeassistant.components.light.const import ColorMode
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
@@ -36,7 +37,7 @@ from .coordinator import (
     LaMetricConfigEntry,
     LaMetricCoordinator,
 )
-from .entity import LaMetricEntity
+from .entity import LaMetricEntity, async_cleanup_stale_entities
 from .helpers import lametric_api_exception_handler
 
 BRIGHTNESS_SCALE = (1, 100)
@@ -147,7 +148,19 @@ async def async_setup_entry(
 ) -> None:
     """Set up LaMetric light entities for a config entry."""
     coordinator = config_entry.runtime_data
-    if coordinator.data.model != DeviceModels.SKY:
+    serial_number = coordinator.data.serial_number
+    is_sky = coordinator.data.model == DeviceModels.SKY
+
+    async_cleanup_stale_entities(
+        hass,
+        config_entry,
+        Platform.LIGHT,
+        {f"{serial_number}-{description.key}" for description in LIGHTS}
+        if is_sky
+        else set(),
+    )
+
+    if not is_sky:
         return
 
     async_add_entities(

@@ -86,3 +86,46 @@ def test_setup_entry_adds_entity_for_current_os() -> None:
     added: list = []
     asyncio.run(async_setup_entry(MagicMock(), config_entry, added.append))  # type: ignore[arg-type]
     assert len(added) == 1
+
+
+def test_setup_entry_cleans_up_stale_entity_for_old_firmware(
+    coordinator: MagicMock, device_state: DeviceState
+) -> None:
+    """Firmware below 2.3.0 should not add the entity and should clear any stale one."""
+    import asyncio
+    from unittest.mock import patch
+
+    from custom_components.lametric_hass_local.update import async_setup_entry
+
+    coordinator.data = dc_replace(device_state, os_version=AwesomeVersion("2.2.0"))
+    config_entry = MagicMock()
+    config_entry.runtime_data = coordinator
+    add_entities = MagicMock()
+
+    with patch(
+        "custom_components.lametric_hass_local.update.async_cleanup_stale_entities"
+    ) as mock_cleanup:
+        asyncio.run(async_setup_entry(MagicMock(), config_entry, add_entities))
+
+    add_entities.assert_not_called()
+    mock_cleanup.assert_called_once()
+    assert mock_cleanup.call_args.args[3] == set()
+
+
+def test_setup_entry_adds_entity_for_supported_firmware(
+    coordinator: MagicMock, device_state: DeviceState
+) -> None:
+    """Firmware at or above 2.3.0 should add the update entity."""
+    import asyncio
+
+    from custom_components.lametric_hass_local.update import async_setup_entry
+
+    coordinator.data = dc_replace(device_state, os_version=AwesomeVersion("2.3.0"))
+    config_entry = MagicMock()
+    config_entry.runtime_data = coordinator
+    add_entities = MagicMock()
+
+    asyncio.run(async_setup_entry(MagicMock(), config_entry, add_entities))
+
+    add_entities.assert_called_once()
+    assert len(list(add_entities.call_args.args[0])) == 1

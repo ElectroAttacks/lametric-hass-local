@@ -21,6 +21,7 @@
                 <li><a href="index.html#configuration">Configuration</a></li>
                 <li><a href="index.html#discovery">Discovery</a></li>
                 <li><a href="index.html#private-api">Private API pairing</a></li>
+                <li><a href="index.html#repairs">Troubleshooting &amp; repairs</a></li>
             </ul>
 
             <div class="section-label section-label-link"><a href="entities.html">Entities</a></div>
@@ -222,11 +223,39 @@
                     on port 80 is blocked on your network), it stays unavailable rather than failing the whole
                     integration - re-run pairing from the same menu to recover.</p>
 
+                <p>Until a device is paired, <strong>Settings &#8594; System &#8594; Repairs</strong> shows an
+                    ignorable reminder with a <em>Fix</em> button that jumps straight into the same pairing dialog
+                    - a reusable way to pair a device after the fact, without hunting for the Configure menu.</p>
+
                 <div class="note">
                     <strong>Undocumented API</strong>
                     The Private API is reverse-engineered and not covered by LaMetric's official API reference.
                     Response shapes may differ across firmware versions.
                 </div>
+            </section>
+
+            <!-- Repairs -->
+            <section id="repairs">
+                <h2>Troubleshooting &amp; repairs</h2>
+                <p><strong>Settings &#8594; System &#8594; Repairs</strong> surfaces three issues this integration
+                    can raise for a device, each with a <em>Fix</em> button that hands off to the flow that
+                    resolves it:</p>
+
+                <ul>
+                    <li><strong>Pair the undocumented Private API</strong> - informational and safely ignorable;
+                        see <a href="#private-api">Private API pairing</a> above.</li>
+                    <li><strong>LaMetric device rejected the API key</strong> - raised together with the usual
+                        re-authentication prompt on the integration card; fixing it re-opens that same
+                        re-authentication flow.</li>
+                    <li><strong>LaMetric device is unreachable</strong> - raised after several consecutive failed
+                        polls in a row (a brief network blip does not trigger it), in case the device's IP
+                        address changed outside of DHCP discovery's reach; fixing it opens a reconfigure flow to
+                        enter the new host.</li>
+                </ul>
+
+                <p>The same reconfigure flow is also available directly from <strong>Settings &#8594; Devices
+                    &amp; Services &#8594; LaMetric Local &#8594; Reconfigure</strong>, to update the host and/or
+                    API key at any time without waiting for a repair issue.</p>
             </section>
 
         </main>

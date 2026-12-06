@@ -167,6 +167,35 @@ def test_setup_entry_adds_available_switches(coordinator: MagicMock) -> None:
     assert len(collected) >= 1
 
 
+def test_setup_entry_cleans_up_stale_switches_excluding_unavailable_ones(
+    coordinator: MagicMock,
+) -> None:
+    """Stale-entity cleanup should exclude switches hidden by the model check."""
+    from unittest.mock import patch
+
+    from homeassistant.const import Platform
+
+    from custom_components.lametric_hass_local.switch import async_setup_entry
+
+    coordinator.data.model = DeviceModels.SKY
+    config_entry = MagicMock()
+    config_entry.runtime_data = coordinator
+    serial = coordinator.data.serial_number
+
+    with patch(
+        "custom_components.lametric_hass_local.switch.async_cleanup_stale_entities"
+    ) as mock_cleanup:
+        asyncio.run(async_setup_entry(MagicMock(), config_entry, MagicMock()))
+
+    mock_cleanup.assert_called_once()
+    args = mock_cleanup.call_args.args
+    assert args[2] == Platform.SWITCH
+    # display_on is unavailable for SKY, so it must be excluded from the known set
+    assert f"{serial}-display_on" not in args[3]
+    assert f"{serial}-bluetooth_active" in args[3]
+    assert f"{serial}-autoupdate" in args[3]
+
+
 # ── LaMetricPrivateSwitchEntity (Private API) ────────────────────────────────
 
 

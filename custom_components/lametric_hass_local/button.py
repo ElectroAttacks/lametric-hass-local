@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from lametric import LaMetricDevice
@@ -15,7 +16,7 @@ from .coordinator import (
     LaMetricConfigEntry,
     LaMetricCoordinator,
 )
-from .entity import LaMetricEntity
+from .entity import LaMetricEntity, async_cleanup_stale_entities
 from .helpers import lametric_api_exception_handler
 
 
@@ -62,6 +63,14 @@ async def async_setup_entry(
     """Set up LaMetric button entities for a config entry."""
 
     coordinator = config_entry.runtime_data
+    serial_number = coordinator.data.serial_number
+
+    async_cleanup_stale_entities(
+        hass,
+        config_entry,
+        Platform.BUTTON,
+        {f"{serial_number}-{description.key}" for description in BUTTONS},
+    )
 
     async_add_entities(
         LaMetricButtonEntity(coordinator, description) for description in BUTTONS

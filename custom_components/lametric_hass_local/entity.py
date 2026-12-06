@@ -1,5 +1,8 @@
 """Entity base classes for the LaMetric integration."""
 
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import (
     CONNECTION_BLUETOOTH,
     CONNECTION_NETWORK_MAC,
@@ -10,6 +13,32 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, LOGGER
 from .coordinator import LaMetricCoordinator
+
+
+@callback
+def async_cleanup_stale_entities(
+    hass: HomeAssistant,
+    config_entry: ConfigEntry,
+    platform_domain: str,
+    known_unique_ids: set[str],
+) -> None:
+    """Remove registry entries no longer provided by a platform's setup.
+
+    Entity descriptions are sometimes renamed, removed, or gated behind a
+    predicate (e.g. device model, or Private API support) that can change
+    between integration versions. Without this, such entities would linger in
+    the registry forever, permanently unavailable. Call this once per
+    platform, after building the list of entities it is about to add, with
+    the unique IDs of that list.
+    """
+
+    entity_registry = er.async_get(hass)
+
+    for entry in er.async_entries_for_config_entry(
+        entity_registry, config_entry.entry_id
+    ):
+        if entry.domain == platform_domain and entry.unique_id not in known_unique_ids:
+            entity_registry.async_remove(entry.entity_id)
 
 
 class LaMetricEntity(CoordinatorEntity[LaMetricCoordinator]):

@@ -8,7 +8,7 @@ from typing import Any
 
 import probatio as vol
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import (
@@ -34,7 +34,7 @@ from .const import (
     SERVICE_SET_SCREENSAVER,
 )
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator, PrivateDeviceData
-from .entity import LaMetricEntity
+from .entity import LaMetricEntity, async_cleanup_stale_entities
 from .helpers import lametric_api_exception_handler
 
 
@@ -122,6 +122,19 @@ async def async_setup_entry(
 ) -> None:
     """Set up LaMetric select entities for a config entry."""
     coordinator = config_entry.runtime_data
+    serial_number = coordinator.data.serial_number
+
+    async_cleanup_stale_entities(
+        hass,
+        config_entry,
+        Platform.SELECT,
+        {
+            f"{serial_number}-{description.key}"
+            for description in SELECTS
+            if description.available(coordinator.data)
+        }
+        | {f"{serial_number}-{description.key}" for description in PRIVATE_SELECTS},
+    )
 
     async_add_entities(
         [

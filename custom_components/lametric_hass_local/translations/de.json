@@ -7,6 +7,8 @@
             "link_local_not_supported": "Link-lokale Adressen werden nicht unterst\u00fctzt.",
             "missing_configuration": "Die LaMetric-Integration ist nicht konfiguriert. Bitte folge der Dokumentation zur Einrichtung.",
             "reauth_successful": "Erneute Authentifizierung erfolgreich.",
+            "reconfigure_successful": "Neukonfiguration erfolgreich.",
+            "unique_id_mismatch": "Dieser Host und API-Schl\u00fcssel geh\u00f6ren zu einem anderen Ger\u00e4t als dem, das gerade neu konfiguriert wird.",
             "unknown": "Unerwarteter Fehler."
         },
         "error": {
@@ -52,6 +54,50 @@
                     "password": "Ger\u00e4tepasswort"
                 },
                 "description": "Gib das Passwort ein, das im Login-Bildschirm des Web-Portals des Ger\u00e4ts angezeigt wird."
+            }
+        }
+    },
+    "issues": {
+        "private_api_not_paired": {
+            "title": "Undokumentierte Private API koppeln",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Undokumentierte Private API koppeln",
+                        "description": "Die meisten Entit\u00e4ten funktionieren allein mit dem API-Schl\u00fcssel des Ger\u00e4ts, aber einige Einstellungen (automatische Updates, Sprache, Region, Text-Scroll-Animation) ben\u00f6tigen einen eigenen Login. W\u00e4hle **Senden**, um die Kopplung zu starten, und best\u00e4tige sie anschlie\u00dfend am Ger\u00e4t (Knopfdruck, Ger\u00e4tepasswort oder Auswahl der angezeigten Farbe)."
+                    }
+                },
+                "abort": {
+                    "pairing_started": "Kopplung gestartet. Folge den Anweisungen am Ger\u00e4t."
+                }
+            }
+        },
+        "invalid_api_key": {
+            "title": "LaMetric-Ger\u00e4t hat den API-Schl\u00fcssel abgelehnt",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "LaMetric-Ger\u00e4t erneut authentifizieren",
+                        "description": "Das Ger\u00e4t akzeptiert den konfigurierten API-Schl\u00fcssel nicht mehr. W\u00e4hle **Senden**, um ihn neu einzugeben."
+                    }
+                },
+                "abort": {
+                    "reauth_started": "Erneute Authentifizierung gestartet."
+                }
+            }
+        },
+        "host_unreachable": {
+            "title": "LaMetric-Ger\u00e4t ist nicht erreichbar",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Host des LaMetric-Ger\u00e4ts aktualisieren",
+                        "description": "Das Ger\u00e4t konnte unter dem konfigurierten Host l\u00e4ngere Zeit nicht erreicht werden - m\u00f6glicherweise hat sich seine IP-Adresse ge\u00e4ndert. W\u00e4hle **Senden**, um sie zu aktualisieren."
+                    }
+                },
+                "abort": {
+                    "reconfigure_started": "Neukonfiguration gestartet."
+                }
             }
         }
     },

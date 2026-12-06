@@ -7,6 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from lametric import (
@@ -15,6 +16,7 @@ from lametric import (
     DeviceState,
     LaMetricApiError,
     LaMetricAuthenticationError,
+    LaMetricConnectionError,
     LaMetricDevice,
     LaMetricPrivateDevice,
     StreamState,
@@ -25,6 +27,9 @@ from .const import (
     CONF_PRIVATE_KEY,
     CONF_PRIVATE_PASSWORD,
     DOMAIN,
+    HOST_UNREACHABLE_ISSUE_THRESHOLD,
+    ISSUE_HOST_UNREACHABLE,
+    ISSUE_INVALID_API_KEY,
     LOGGER,
     PRIVATE_API_REFRESH_INTERVAL,
     UPDATE_INTERVAL,
@@ -61,6 +66,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
     private_data: PrivateDeviceData | None
     _last_apps_refresh: float | None
     _last_private_refresh: float | None
+    _consecutive_connection_failures: int
 
     def __init__(self, hass: HomeAssistant, config_entry: LaMetricConfigEntry) -> None:
         """Set up the LaMetric device client and coordinator."""
@@ -84,6 +90,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         self.private_data = None
         self._last_apps_refresh = None
         self._last_private_refresh = None
+        self._consecutive_connection_failures = 0
 
         super().__init__(
             hass,
@@ -108,18 +115,66 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         return device_state
 
     async def _async_fetch_device_state(self) -> DeviceState:
-        """Fetch the current device state required by all coordinator consumers."""
+        """Fetch the current device state required by all coordinator consumers.
+
+        Raises ConfigEntryAuthFailed on authentication errors, also recorded as
+        a fixable repair issue since HA's own reauth flag only shows on the
+        integration card. Raises UpdateFailed on other errors, additionally
+        recording a repair issue after repeated connection failures in a row
+        - a one-off network blip should not prompt the user to check the host.
+        Both repair issues, and the consecutive-failure count, are cleared on
+        the next successful fetch.
+        """
         try:
-            return await self.device.state
+            state = await self.device.state
         except LaMetricAuthenticationError as error:
-            # Invalid or revoked API key - trigger a re-auth flow
+            self._async_set_issue(
+                ISSUE_INVALID_API_KEY, translation_key="invalid_api_key"
+            )
             raise ConfigEntryAuthFailed from error
 
+        except LaMetricConnectionError as error:
+            self._consecutive_connection_failures += 1
+            threshold = HOST_UNREACHABLE_ISSUE_THRESHOLD
+
+            if self._consecutive_connection_failures >= threshold:
+                self._async_set_issue(
+                    ISSUE_HOST_UNREACHABLE, translation_key="host_unreachable"
+                )
+
+            raise UpdateFailed(
+                f"Failed to connect to LaMetric device at {self.device.host}"
+            ) from error
+
         except LaMetricApiError as error:
-            # Network or device error
             raise UpdateFailed(
                 f"Failed to fetch data from LaMetric device at {self.device.host}"
             ) from error
+
+        self._consecutive_connection_failures = 0
+        self._async_delete_issue(ISSUE_INVALID_API_KEY)
+        self._async_delete_issue(ISSUE_HOST_UNREACHABLE)
+
+        return state
+
+    def _async_set_issue(self, issue_type: str, *, translation_key: str) -> None:
+        """Create or refresh a fixable repair issue for this config entry."""
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            f"{issue_type}_{self.config_entry.entry_id}",
+            is_fixable=True,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=translation_key,
+            config_entry_id=self.config_entry.entry_id,
+            data={"entry_id": self.config_entry.entry_id},
+        )
+
+    def _async_delete_issue(self, issue_type: str) -> None:
+        """Delete a repair issue for this config entry, if it exists."""
+        ir.async_delete_issue(
+            self.hass, DOMAIN, f"{issue_type}_{self.config_entry.entry_id}"
+        )
 
     async def _async_refresh_apps_if_needed(self) -> None:
         """Refresh installed apps on first load and then on a slower cadence."""

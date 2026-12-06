@@ -7,6 +7,8 @@
             "link_local_not_supported": "Link-local addresses are not supported.",
             "missing_configuration": "The LaMetric integration is not configured. Please follow the documentation to set it up.",
             "reauth_successful": "Re-authentication was successful.",
+            "reconfigure_successful": "Reconfiguration was successful.",
+            "unique_id_mismatch": "This host and API key belong to a different device than the one being reconfigured.",
             "unknown": "Unexpected error."
         },
         "error": {
@@ -52,6 +54,50 @@
                     "password": "Device password"
                 },
                 "description": "Enter the password shown on the device's own web portal login screen."
+            }
+        }
+    },
+    "issues": {
+        "private_api_not_paired": {
+            "title": "Pair the undocumented Private API",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Pair the undocumented Private API",
+                        "description": "Most entities work with the device's own API key alone, but a few settings (automatic updates, language, region, text scroll animation) need a dedicated login. Select **Submit** to start pairing, then confirm it on the device (button press, device password, or picking the color it shows)."
+                    }
+                },
+                "abort": {
+                    "pairing_started": "Pairing started. Follow the instructions shown on the device."
+                }
+            }
+        },
+        "invalid_api_key": {
+            "title": "LaMetric device rejected the API key",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Re-authenticate the LaMetric device",
+                        "description": "The device no longer accepts the configured API key. Select **Submit** to re-enter it."
+                    }
+                },
+                "abort": {
+                    "reauth_started": "Re-authentication started."
+                }
+            }
+        },
+        "host_unreachable": {
+            "title": "LaMetric device is unreachable",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Update the LaMetric device's host",
+                        "description": "The device could not be reached at its configured host for a while - its IP address may have changed. Select **Submit** to update it."
+                    }
+                },
+                "abort": {
+                    "reconfigure_started": "Reconfiguration started."
+                }
             }
         }
     },

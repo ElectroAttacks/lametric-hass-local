@@ -6,7 +6,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
-from homeassistant.config_entries import SOURCE_REAUTH
+from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_MAC
 from homeassistant.data_entry_flow import AbortFlow, FlowResultType
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
@@ -511,6 +511,95 @@ def test_create_entry_updates_existing_entry_during_reauth() -> None:
     cast(Any, flow).async_update_reload_and_abort.assert_called_once_with(
         reauth_entry,
         data_updates={CONF_HOST: "192.168.1.55", CONF_API_KEY: "new-secret"},
+    )
+
+
+# ── Reconfigure flow ──────────────────────────────────────────────────────────
+
+
+def test_reconfigure_routes_directly_to_manual() -> None:
+    """Reconfigure should jump straight to the manual step."""
+    flow = _make_flow(source=SOURCE_RECONFIGURE)
+    mock_manual_step = AsyncMock(return_value={"type": "form", "step_id": "manual"})
+    cast(Any, flow).async_step_manual = mock_manual_step
+
+    result = asyncio.run(flow.async_step_reconfigure())
+
+    assert cast(dict[str, Any], result) == {"type": "form", "step_id": "manual"}
+    mock_manual_step.assert_awaited_once_with()
+
+
+def test_manual_form_shows_host_for_reconfigure() -> None:
+    """Unlike reauth, reconfigure should also ask for (and prefill) the host."""
+    flow = _make_flow(source=SOURCE_RECONFIGURE)
+    reconfigure_entry = MagicMock()
+    reconfigure_entry.data = {CONF_HOST: "192.168.1.99"}
+    cast(Any, flow)._get_reconfigure_entry = MagicMock(return_value=reconfigure_entry)
+
+    result = asyncio.run(flow.async_step_manual())
+
+    assert _schema_fields(result) == {CONF_HOST, CONF_API_KEY}
+
+    result_dict = cast(dict[str, Any], result)
+    (host_key,) = [
+        key for key in result_dict["data_schema"].schema if key.schema == CONF_HOST
+    ]
+    assert host_key.description == {"suggested_value": "192.168.1.99"}
+
+
+def test_manual_submit_uses_user_supplied_host_for_reconfigure() -> None:
+    """Reconfigure should validate using the newly submitted host, not the old one."""
+    flow = _make_flow(source=SOURCE_RECONFIGURE)
+    mock_create_entry = AsyncMock(return_value={"type": "create_entry"})
+    cast(Any, flow)._async_step_create_entry = mock_create_entry
+
+    result = asyncio.run(
+        flow.async_step_manual({CONF_HOST: "192.168.1.100", CONF_API_KEY: "secret"})
+    )
+
+    assert cast(dict[str, Any], result) == {"type": "create_entry"}
+    mock_create_entry.assert_awaited_once_with("192.168.1.100", "secret")
+
+
+def test_create_entry_updates_existing_entry_during_reconfigure() -> None:
+    """Reconfigure should update the existing entry, keeping its unique ID."""
+    flow = _make_flow(source=SOURCE_RECONFIGURE)
+    device_state = _FakeState()
+    fake_device = _FakeDevice("192.168.1.100", "new-secret", device_state)
+    reconfigure_entry = MagicMock()
+    cast(Any, flow)._get_reconfigure_entry = MagicMock(return_value=reconfigure_entry)
+    cast(Any, flow).async_update_reload_and_abort = MagicMock(
+        return_value={"type": "abort", "reason": "reconfigure_successful"}
+    )
+    cast(Any, flow).async_set_unique_id = AsyncMock()
+    cast(Any, flow)._abort_if_unique_id_mismatch = MagicMock()
+
+    with (
+        patch(
+            "custom_components.lametric_hass_local.config_flow.LaMetricDevice",
+            return_value=fake_device,
+        ),
+        patch(
+            "custom_components.lametric_hass_local.config_flow.async_get_clientsession",
+            return_value="session",
+        ),
+    ):
+        result = asyncio.run(
+            cast(Any, flow)._async_step_create_entry("192.168.1.100", "new-secret")
+        )
+
+    assert cast(dict[str, Any], result) == {
+        "type": "abort",
+        "reason": "reconfigure_successful",
+    }
+    cast(Any, flow).async_set_unique_id.assert_awaited_once_with(
+        device_state.serial_number, raise_on_progress=False
+    )
+    cast(Any, flow)._abort_if_unique_id_mismatch.assert_called_once_with()
+    fake_device.send_notification.assert_awaited_once()
+    cast(Any, flow).async_update_reload_and_abort.assert_called_once_with(
+        reconfigure_entry,
+        data_updates={CONF_HOST: "192.168.1.100", CONF_API_KEY: "new-secret"},
     )
 
 

@@ -9,11 +9,17 @@ import pytest
 from homeassistant.const import CONF_API_KEY, CONF_HOST
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
-from lametric import DeviceModels, LaMetricApiError, LaMetricAuthenticationError
+from lametric import (
+    DeviceModels,
+    LaMetricApiError,
+    LaMetricAuthenticationError,
+    LaMetricConnectionError,
+)
 from lametric.device_states import DeviceState
 
 from custom_components.lametric_hass_local.const import (
     APPS_REFRESH_INTERVAL,
+    HOST_UNREACHABLE_ISSUE_THRESHOLD,
     PRIVATE_API_REFRESH_INTERVAL,
 )
 from custom_components.lametric_hass_local.coordinator import LaMetricCoordinator
@@ -472,3 +478,67 @@ def test_private_data_refresh_timestamp_updates_even_on_failure(
 
     assert coordinator._last_private_refresh == 500.0
     assert coordinator.private_data is None
+
+
+def test_auth_error_creates_invalid_api_key_issue() -> None:
+    """An authentication error should raise a fixable invalid_api_key issue."""
+    coordinator = _make_coordinator(
+        _FakeDevice(state=LaMetricAuthenticationError("bad key"))
+    )
+    entry_id = coordinator.config_entry.entry_id
+
+    with patch("custom_components.lametric_hass_local.coordinator.ir") as mock_ir:
+        with pytest.raises(ConfigEntryAuthFailed):
+            asyncio.run(coordinator._async_update_data())
+
+    mock_ir.async_create_issue.assert_called_once()
+    _, kwargs = mock_ir.async_create_issue.call_args
+    assert kwargs["translation_key"] == "invalid_api_key"
+    assert kwargs["is_fixable"] is True
+    assert kwargs["data"] == {"entry_id": entry_id}
+    assert mock_ir.async_create_issue.call_args.args[2] == f"invalid_api_key_{entry_id}"
+
+
+def test_connection_error_below_threshold_does_not_create_issue() -> None:
+    """A single connection failure should not yet raise a repair issue."""
+    coordinator = _make_coordinator(
+        _FakeDevice(state=LaMetricConnectionError("unreachable"))
+    )
+
+    with patch("custom_components.lametric_hass_local.coordinator.ir") as mock_ir:
+        with pytest.raises(UpdateFailed):
+            asyncio.run(coordinator._async_update_data())
+
+    mock_ir.async_create_issue.assert_not_called()
+    assert coordinator._consecutive_connection_failures == 1
+
+
+def test_connection_error_at_threshold_creates_host_unreachable_issue() -> None:
+    """Reaching the consecutive-failure threshold should raise a repair issue."""
+    coordinator = _make_coordinator(
+        _FakeDevice(state=LaMetricConnectionError("unreachable"))
+    )
+    coordinator._consecutive_connection_failures = HOST_UNREACHABLE_ISSUE_THRESHOLD - 1
+
+    with patch("custom_components.lametric_hass_local.coordinator.ir") as mock_ir:
+        with pytest.raises(UpdateFailed):
+            asyncio.run(coordinator._async_update_data())
+
+    mock_ir.async_create_issue.assert_called_once()
+    assert mock_ir.async_create_issue.call_args.kwargs["translation_key"] == (
+        "host_unreachable"
+    )
+
+
+def test_successful_fetch_resets_failures_and_clears_issues(
+    device_state: DeviceState,
+) -> None:
+    """A successful poll should reset the failure count and clear both issues."""
+    coordinator = _make_coordinator(_FakeDevice(state=device_state, apps={}))
+    coordinator._consecutive_connection_failures = 3
+
+    with patch("custom_components.lametric_hass_local.coordinator.ir") as mock_ir:
+        asyncio.run(coordinator._async_update_data())
+
+    assert coordinator._consecutive_connection_failures == 0
+    assert mock_ir.async_delete_issue.call_count == 2

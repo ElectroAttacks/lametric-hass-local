@@ -37,8 +37,18 @@ PRIVATE_API_REFRESH_INTERVAL = timedelta(minutes=5)
 # on the device (button press, device password, or color pick).
 PRIVATE_API_LOGIN_POLL_INTERVAL = timedelta(seconds=1)
 
+# Consecutive connection failures before a "host unreachable" repair issue is
+# raised, to avoid flagging brief network blips as a configuration problem.
+HOST_UNREACHABLE_ISSUE_THRESHOLD: Final = 5
+
 
 LOGGER = logging.getLogger(__package__)
+
+# Repair issue identifiers (suffixed with the config entry ID when created,
+# since several entries/devices can each raise the same kind of issue).
+ISSUE_PRIVATE_API_NOT_PAIRED: Final = "private_api_not_paired"
+ISSUE_INVALID_API_KEY: Final = "invalid_api_key"
+ISSUE_HOST_UNREACHABLE: Final = "host_unreachable"
 
 # Config entry data keys for the Private API (/api/v1) login, obtained via the
 # pairing step in the options flow. Falls back to the device API key
