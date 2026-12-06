@@ -23,6 +23,7 @@ LMSP_HEADER = struct.Struct("<4sH16sBBBBHHHHH")
 MAX_UDP_PAYLOAD = 65507
 MAX_FPS = 30
 MAX_SEND_FAILURES = 30
+STATS_WINDOW = 5.0
 
 
 def check_frame_size(width: int, height: int) -> None:
@@ -82,6 +83,7 @@ class SkyRenderer:
         clock_color: tuple[int, int, int] = (255, 255, 255),
         mask: bytes | None = None,
         on_stopped: Callable[[], None] | None = None,
+        on_stats: Callable[[], None] | None = None,
     ) -> None:
         """Prepare the packet header and overlays; call async_start to run."""
         session = bytes.fromhex(session_id)
@@ -117,6 +119,8 @@ class SkyRenderer:
         self._mask: Image.Image | None = None
         self.set_mask(mask)
         self._on_stopped = on_stopped
+        self._on_stats = on_stats
+        self.actual_fps: float | None = None
         self._task: asyncio.Task[None] | None = None
         self._socket: socket.socket | None = None
 
@@ -217,12 +221,14 @@ class SkyRenderer:
         loop = asyncio.get_running_loop()
         deadline = loop.time()
         failures = 0
+        window_start, window_frames = loop.time(), 0
         try:
             while True:
                 try:
                     packet = self._header + self.render(monotonic())
                     await loop.sock_sendto(sock, packet, self._address)
                     failures = 0
+                    window_frames += 1
                 except OSError as error:
                     failures += 1
                     if failures == 1:
@@ -231,6 +237,20 @@ class SkyRenderer:
                         raise HomeAssistantError(
                             "Stopped the SKY renderer after repeated send failures"
                         ) from error
+                elapsed = loop.time() - window_start
+                if elapsed >= STATS_WINDOW:
+                    self.actual_fps = window_frames / elapsed
+                    LOGGER.debug("SKY renderer sends %.1f FPS", self.actual_fps)
+                    if self.actual_fps < self.fps * 0.8:
+                        LOGGER.warning(
+                            "SKY renderer reaches only %.1f of %d FPS; "
+                            "Home Assistant or the network cannot keep up",
+                            self.actual_fps,
+                            self.fps,
+                        )
+                    window_start, window_frames = loop.time(), 0
+                    if self._on_stats is not None:
+                        self._on_stats()
                 deadline += 1 / self.fps
                 delay = deadline - loop.time()
                 if delay < 0:

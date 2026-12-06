@@ -338,6 +338,11 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             {
                 "renderer_effect": self._renderer_effect_name,
                 "renderer_fps": self._renderer.fps,
+                "renderer_actual_fps": (
+                    None
+                    if self._renderer.actual_fps is None
+                    else round(self._renderer.actual_fps, 1)
+                ),
             }
             if self._renderer is not None
             else {}
@@ -510,6 +515,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 version=int(str(stream.version.major)),
                 session_id=session_id,
                 on_stopped=self._renderer_stopped,
+                on_stats=self.async_write_ha_state,
                 **prepared,
             )
         except ValueError as error:

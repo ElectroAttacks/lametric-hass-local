@@ -224,3 +224,34 @@ def test_renderer_rejects_unusable_configuration() -> None:
         renderer.set_clock(True)
     with pytest.raises(ValueError, match="Mask size"):
         renderer.set_mask(b"\x01")
+
+
+def test_renderer_measures_actual_fps_and_warns_when_slow() -> None:
+    stats: list[float | None] = []
+
+    async def run() -> SkyRenderer:
+        loop = asyncio.get_running_loop()
+
+        async def slow_send(_sock: Any, _packet: bytes, _address: Any) -> None:
+            await asyncio.sleep(0.1)
+
+        renderer = _renderer(_effect(), fps=30)
+        renderer._on_stats = lambda: stats.append(renderer.actual_fps)
+        with (
+            patch.object(loop, "sock_sendto", slow_send),
+            patch("socket.socket"),
+            patch.object(sky_render, "STATS_WINDOW", 0.5),
+            patch(
+                "custom_components.lametric_hass_local.sky_render.LOGGER.warning"
+            ) as warning,
+        ):
+            renderer.async_start()
+            await asyncio.sleep(0.8)
+            await renderer.async_stop()
+            warning.assert_called_once()
+        return renderer
+
+    renderer = asyncio.run(run())
+    assert stats
+    assert renderer.actual_fps is not None
+    assert 5 <= renderer.actual_fps <= 12
