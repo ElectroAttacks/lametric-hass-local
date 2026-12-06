@@ -68,6 +68,13 @@ def test_mask_preserves_outside_and_distinguishes_facets() -> None:
     assert output[-1] == 255
 
 
+def test_double_triangle_resolution_separates_facets_in_one_canvas_cell() -> None:
+    panel = Panel("a", "t64", 0, (Point(0, 0), Point(24, 0), Point(0, 24)))
+    output = rasterize_mask(SVG, Grid(24, 24, (panel,)), 16, 16)
+    assert output[6 * 16 + 7] == 255
+    assert output[7 * 16 + 6] == 0
+
+
 def test_preview_shows_layout_and_projected_mask() -> None:
     panel = Panel("a", "t64", 0, (Point(0, 0), Point(24, 0), Point(0, 24)))
     grid = Grid(24, 24, (panel,))

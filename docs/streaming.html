@@ -427,6 +427,18 @@ data:
   session_id: "{{ session_id }}"
   rgb_data: "[[255,0,0],[255,0,0],[0,255,0],[0,0,255],...]"</code></pre>
 
+                <h3>Native fading gradient</h3>
+                <p><code>lametric_hass_local.send_stream_gradient</code> renders and sends a frame without
+                    constructing the complete RGB canvas in an automation template. Supply
+                    <code>session_id</code>, at least two RGB triplets in <code>colors</code>, and
+                    <code>gradient_angle</code> in degrees (0&#8211;360). It applies independent fading
+                    pixels with the preset smooth=true, pixel_fill=1, fade_speed=0.005 and pixel_base=0.05.
+                    The optional <code>clock</code>, <code>clock_color</code> and <code>mask</code> fields
+                    have the same behavior as <code>send_stream_data</code>. Call it repeatedly while the
+                    stream is active; a new stream resets the fading phases. In triangle mode the action
+                    renders at twice the reported width and height so individual facets can be masked.
+                    It rejects frames exceeding the UDP datagram size limit.</p>
+
                 <div class="tip">
                     <strong>Automation tip</strong>
                     Store the <code>session_id</code> returned by <code>start_stream</code> in a template variable

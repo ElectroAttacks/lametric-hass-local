@@ -20,24 +20,31 @@ from lametric import (
 from custom_components.lametric_hass_local.const import (
     CONF_STREAM_CLOCK,
     CONF_STREAM_CLOCK_COLOR,
+    CONF_STREAM_COLORS,
     CONF_STREAM_CONFIG,
+    CONF_STREAM_GRADIENT_ANGLE,
     CONF_STREAM_MASK,
     CONF_STREAM_RGB_DATA,
     CONF_STREAM_SESSION_ID,
     SERVICE_GET_SKY_LAYOUT,
     SERVICE_GET_SKY_MASKS,
     SERVICE_SEND_STREAM_DATA,
+    SERVICE_SEND_STREAM_GRADIENT,
     SERVICE_START_STREAM,
     SERVICE_STOP_STREAM,
 )
 from custom_components.lametric_hass_local.light import (
     LIGHTS,
+    LMSP_HEADER,
     LaMetricLightEntity,
+    _coerce_gradient_angle,
+    _coerce_gradient_colors,
     _coerce_rgb_data,
     _coerce_rgb_triplet,
     _coerce_stream_config,
     async_setup_entry,
 )
+from custom_components.lametric_hass_local.sky_gradient import SkyGradient
 from tests.conftest import _build_device_state
 from tests.test_sky_layout import _layout
 
@@ -221,6 +228,18 @@ def test_async_setup_entry_adds_entity_and_registers_services() -> None:
             },
             "_async_send_stream_data",
         ),
+        call(
+            SERVICE_SEND_STREAM_GRADIENT,
+            {
+                vol.Required(CONF_STREAM_SESSION_ID): str,
+                vol.Required(CONF_STREAM_COLORS): _coerce_gradient_colors,
+                vol.Required(CONF_STREAM_GRADIENT_ANGLE): _coerce_gradient_angle,
+                vol.Optional(CONF_STREAM_CLOCK, default=False): bool,
+                vol.Optional(CONF_STREAM_CLOCK_COLOR): _coerce_rgb_triplet,
+                vol.Optional(CONF_STREAM_MASK): str,
+            },
+            "_async_send_stream_gradient",
+        ),
     ]
 
 
@@ -358,6 +377,160 @@ def test_start_stream_returns_session_id_and_refreshes() -> None:
     coordinator.device.start_stream.assert_awaited_once_with(stream_config=config)
     coordinator.async_request_refresh.assert_awaited_once()
     coordinator.async_update_listeners.assert_called_once()
+
+
+def test_gradient_matches_spline_and_advances_fading() -> None:
+    """Five Hue colors use the C# spline and fade independently of frame rate."""
+    with patch(
+        "custom_components.lametric_hass_local.sky_gradient.random.random",
+        return_value=0.5,
+    ):
+        gradient = SkyGradient(9, 1)
+    colors = [(0, 0, 0), (100, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
+    first = gradient.render(colors, 0, gradient.started)
+    assert first[3] == 63
+    assert first[6] == 100
+    assert first[9] == 56
+    later = gradient.render(colors, 0, gradient.started + 1)
+    assert later[6] < first[6]
+
+
+def test_gradient_rejects_bad_inputs() -> None:
+    with pytest.raises(vol.Invalid):
+        _coerce_gradient_colors([[1, 2, 3]])
+    with pytest.raises(vol.Invalid):
+        _coerce_gradient_colors([[1, 2, 3], [256, 0, 0]])
+    with pytest.raises(vol.Invalid):
+        _coerce_gradient_angle(float("nan"))
+
+
+def test_gradient_uses_current_session_and_existing_frame_pipeline() -> None:
+    coordinator = _build_sky_coordinator()
+    session = "ab" * 16
+    coordinator.device.start_stream = AsyncMock(return_value=session)
+    coordinator.device.send_stream_data = AsyncMock()
+    coordinator.stream_state = MagicMock()
+    coordinator.stream_state.canvas.triangle.size.width = 3
+    coordinator.stream_state.canvas.triangle.size.height = 1
+    coordinator.stream_state.protocol = "LMSP"
+    coordinator.stream_state.version.major = 1
+    coordinator.stream_state.port = 1234
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+    config = StreamConfig.from_dict(
+        {
+            "fill_type": "scale",
+            "render_mode": "triangle",
+            "post_process": {"type": "none"},
+        }
+    )
+    asyncio.run(entity._async_start_stream(config))
+    with pytest.raises(ServiceValidationError, match="started by this integration"):
+        asyncio.run(
+            entity._async_send_stream_gradient("other", [(0, 0, 0), (1, 1, 1)], 0)
+        )
+
+    async def send() -> bytes:
+        with (
+            patch("custom_components.lametric_hass_local.light.socket.socket"),
+            patch.object(
+                asyncio.get_running_loop(), "sock_sendto", new_callable=AsyncMock
+            ) as sendto,
+        ):
+            await entity._async_send_stream_gradient(
+                session, [(0, 0, 0), (255, 0, 0)], 0
+            )
+            assert sendto.await_args is not None
+            packet = sendto.await_args.args[1]
+            assert isinstance(packet, bytes)
+            return packet
+
+    packet = asyncio.run(send())
+    header = LMSP_HEADER.unpack_from(packet)
+    assert header[-3:] == (6, 2, 36)
+    assert len(packet) == LMSP_HEADER.size + 36
+    assert entity._gradient is not None
+    coordinator.device.stop_stream = AsyncMock()
+    asyncio.run(entity._async_stop_stream())
+    assert entity._gradient is None
+
+
+def test_gradient_applies_mask_before_clock() -> None:
+    from custom_components.lametric_hass_local.sky_layout import parse_layout
+
+    coordinator = _build_sky_coordinator()
+    session = "ab" * 16
+    coordinator.device.start_stream = AsyncMock(return_value=session)
+    coordinator.device.send_stream_data = AsyncMock()
+    coordinator.async_get_sky_layout = AsyncMock(
+        return_value=parse_layout(_layout({"x": 0, "y": 0, "width": 8, "height": 8}))
+    )
+    coordinator.async_get_sky_mask = AsyncMock(return_value=bytes(96 * 96))
+    coordinator.stream_state = MagicMock()
+    coordinator.stream_state.canvas.triangle.size.width = 48
+    coordinator.stream_state.canvas.triangle.size.height = 48
+    coordinator.stream_state.protocol = "LMSP"
+    coordinator.stream_state.version.major = 1
+    coordinator.stream_state.port = 1234
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+    config = StreamConfig.from_dict(
+        {
+            "fill_type": "scale",
+            "render_mode": "triangle",
+            "post_process": {"type": "none"},
+        }
+    )
+    asyncio.run(entity._async_start_stream(config))
+
+    async def send() -> bytes:
+        with (
+            patch("custom_components.lametric_hass_local.light.socket.socket"),
+            patch.object(
+                asyncio.get_running_loop(), "sock_sendto", new_callable=AsyncMock
+            ) as sendto,
+        ):
+            await entity._async_send_stream_gradient(
+                session,
+                [(255, 0, 0), (0, 0, 255)],
+                90,
+                mask="lines",
+                clock=True,
+                clock_color=(0, 255, 0),
+            )
+            assert sendto.await_args is not None
+            packet = sendto.await_args.args[1]
+            assert isinstance(packet, bytes)
+            return packet
+
+    packet = asyncio.run(send())
+    assert LMSP_HEADER.unpack_from(packet)[-3:] == (96, 96, 96 * 96 * 3)
+    coordinator.async_get_sky_mask.assert_awaited_once()
+    assert coordinator.async_get_sky_mask.await_args.args[2:] == (96, 96)
+    output = packet[LMSP_HEADER.size :]
+    assert any(output[1::3])
+    assert not any(output[0::3])
+    assert not any(output[2::3])
+
+
+def test_gradient_rejects_oversized_high_resolution_frame() -> None:
+    coordinator = _build_sky_coordinator()
+    session = "ab" * 16
+    coordinator.device.start_stream = AsyncMock(return_value=session)
+    coordinator.stream_state = MagicMock()
+    coordinator.stream_state.canvas.triangle.size.width = 100
+    coordinator.stream_state.canvas.triangle.size.height = 100
+    entity = LaMetricLightEntity(coordinator, _sky_description())
+    config = StreamConfig.from_dict(
+        {
+            "fill_type": "scale",
+            "render_mode": "triangle",
+            "post_process": {"type": "none"},
+        }
+    )
+    asyncio.run(entity._async_start_stream(config))
+    with pytest.raises(ServiceValidationError, match="UDP size limit"):
+        asyncio.run(
+            entity._async_send_stream_gradient(session, [(0, 0, 0), (1, 1, 1)], 0)
+        )
 
 
 def test_start_stream_returns_failure_payload_when_device_returns_none() -> None:

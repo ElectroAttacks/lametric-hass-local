@@ -183,6 +183,40 @@ send_stream_data:
       required: false
       selector:
         text:
+send_stream_gradient:
+  target:
+    entity:
+      integration: lametric_hass_local
+      domain: light
+  fields:
+    session_id:
+      required: true
+      selector:
+        text:
+    colors:
+      required: true
+      example: "[[255,0,0],[0,255,0],[0,0,255]]"
+      selector:
+        object:
+    gradient_angle:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 360
+    clock:
+      required: false
+      default: false
+      selector:
+        boolean:
+    clock_color:
+      required: false
+      selector:
+        color_rgb:
+    mask:
+      required: false
+      selector:
+        text:
 set_screensaver:
   target:
     entity:

@@ -225,6 +225,36 @@
             "fields": {},
             "name": "SKY-Masken abrufen"
         },
+        "send_stream_gradient": {
+            "description": "Einen animierten Farbverlauf f\u00fcr den aktiven Stream rendern und senden.",
+            "fields": {
+                "session_id": {
+                    "name": "Sitzungs-ID",
+                    "description": "Die von start_stream zur\u00fcckgegebene Sitzungs-ID."
+                },
+                "colors": {
+                    "name": "Farben",
+                    "description": "Mindestens zwei RGB-Farbtripel."
+                },
+                "gradient_angle": {
+                    "name": "Verlaufswinkel",
+                    "description": "Richtung des Farbverlaufs in Grad."
+                },
+                "clock": {
+                    "name": "Uhr",
+                    "description": "Eine Uhr \u00fcber dem Bild anzeigen."
+                },
+                "clock_color": {
+                    "name": "Uhrfarbe",
+                    "description": "Farbe der Uhr; standardm\u00e4\u00dfig wei\u00df."
+                },
+                "mask": {
+                    "name": "Maske",
+                    "description": "Masken-ID oder -1 f\u00fcr keine; nur im Dreieckmodus."
+                }
+            },
+            "name": "Stream-Farbverlauf senden"
+        },
         "send_stream_data": {
             "description": "Sendet einen RGB-Pixel-Datenframe an eine aktive Streaming-Sitzung.",
             "fields": {

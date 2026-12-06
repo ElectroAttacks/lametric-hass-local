@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
+import socket
+import struct
 from collections.abc import Callable, Mapping
+from time import monotonic
 from typing import Any, cast
 
 import probatio as vol
@@ -15,7 +19,7 @@ from homeassistant.components.light import (
 from homeassistant.components.light.const import ColorMode
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, SupportsResponse
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
     async_get_current_platform,
@@ -31,13 +35,16 @@ from lametric.const import CanvasRenderMode
 from .const import (
     CONF_STREAM_CLOCK,
     CONF_STREAM_CLOCK_COLOR,
+    CONF_STREAM_COLORS,
     CONF_STREAM_CONFIG,
+    CONF_STREAM_GRADIENT_ANGLE,
     CONF_STREAM_MASK,
     CONF_STREAM_RGB_DATA,
     CONF_STREAM_SESSION_ID,
     SERVICE_GET_SKY_LAYOUT,
     SERVICE_GET_SKY_MASKS,
     SERVICE_SEND_STREAM_DATA,
+    SERVICE_SEND_STREAM_GRADIENT,
     SERVICE_START_STREAM,
     SERVICE_STOP_STREAM,
     STREAM_MASK_NONE,
@@ -48,9 +55,12 @@ from .coordinator import (
 )
 from .entity import LaMetricEntity, async_cleanup_stale_entities
 from .helpers import lametric_api_exception_handler
+from .sky_gradient import SkyGradient
 from .sky_layout import render_clock
 
 BRIGHTNESS_SCALE = (1, 100)
+LMSP_HEADER = struct.Struct("<4sH16sBBBBHHHHH")
+MAX_UDP_PAYLOAD = 65507
 
 
 LIGHTS = [
@@ -151,6 +161,23 @@ def _coerce_rgb_data(value: object) -> bytes:
     return bytes(flat)
 
 
+def _coerce_gradient_colors(value: object) -> list[tuple[int, int, int]]:
+    """Validate the colors used as gradient stops."""
+    if not isinstance(value, list) or not 2 <= len(value) <= 256:
+        raise vol.Invalid("colors must contain between 2 and 256 RGB triplets")
+    return [_coerce_rgb_triplet(pixel) for pixel in value]
+
+
+def _coerce_gradient_angle(value: object) -> float:
+    """Validate a finite gradient angle in degrees."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise vol.Invalid("gradient_angle must be a number")
+    angle = float(value)
+    if not math.isfinite(angle) or not 0 <= angle <= 360:
+        raise vol.Invalid("gradient_angle must be between 0 and 360")
+    return angle
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: LaMetricConfigEntry,
@@ -213,6 +240,18 @@ async def async_setup_entry(
         },
         "_async_send_stream_data",
     )
+    platform.async_register_entity_service(
+        SERVICE_SEND_STREAM_GRADIENT,
+        {
+            vol.Required(CONF_STREAM_SESSION_ID): str,
+            vol.Required(CONF_STREAM_COLORS): _coerce_gradient_colors,
+            vol.Required(CONF_STREAM_GRADIENT_ANGLE): _coerce_gradient_angle,
+            vol.Optional(CONF_STREAM_CLOCK, default=False): bool,
+            vol.Optional(CONF_STREAM_CLOCK_COLOR): _coerce_rgb_triplet,
+            vol.Optional(CONF_STREAM_MASK): str,
+        },
+        "_async_send_stream_gradient",
+    )
 
 
 class LaMetricLightEntity(LaMetricEntity, LightEntity):
@@ -231,6 +270,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         self._attr_color_mode = ColorMode.BRIGHTNESS
         self._stream_session_id: str | None = None
         self._stream_render_mode: CanvasRenderMode | None = None
+        self._gradient: SkyGradient | None = None
 
     def _brightness_scale(self) -> tuple[int, int]:
         """Return the brightness range currently enforced by the device."""
@@ -332,6 +372,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
 
         self._stream_session_id = session_id
         self._stream_render_mode = config.render_mode
+        self._gradient = None
         await self.coordinator.async_request_refresh()
 
         return {"success": True, "session_id": session_id}
@@ -350,8 +391,79 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         await self.coordinator.device.stop_stream()
         self._stream_session_id = None
         self._stream_render_mode = None
+        self._gradient = None
 
         await self.coordinator.async_request_refresh()
+
+    @lametric_api_exception_handler
+    async def _async_send_stream_gradient(
+        self,
+        session_id: str,
+        colors: list[tuple[int, int, int]],
+        gradient_angle: float,
+        clock: bool = False,
+        clock_color: tuple[int, int, int] | None = None,
+        mask: str | None = None,
+    ) -> None:
+        """Render and send a fading gradient for the active stream."""
+        if session_id != self._stream_session_id or self._stream_render_mode is None:
+            raise ServiceValidationError(
+                "Rendering requires a stream started by this integration"
+            )
+        stream = self.coordinator.stream_state
+        if stream is None:
+            raise ServiceValidationError("Stream canvas information is unavailable")
+        canvas = (
+            stream.canvas.triangle
+            if self._stream_render_mode == CanvasRenderMode.TRIANGLE
+            else stream.canvas.pixel
+        )
+        scale = 2 if self._stream_render_mode == CanvasRenderMode.TRIANGLE else 1
+        width, height = canvas.size.width * scale, canvas.size.height * scale
+        if width * height * 3 + LMSP_HEADER.size > MAX_UDP_PAYLOAD:
+            raise ServiceValidationError("Gradient frame exceeds the UDP size limit")
+        if self._gradient is None or (
+            self._gradient.width != width or self._gradient.height != height
+        ):
+            try:
+                self._gradient = SkyGradient(width, height)
+            except ValueError as error:
+                raise ServiceValidationError(str(error)) from error
+        frame = self._gradient.render(colors, gradient_angle, monotonic())
+        frame = await self._async_apply_stream_overlays(
+            session_id, frame, clock, clock_color, mask, (width, height)
+        )
+        try:
+            session = bytes.fromhex(session_id)
+        except ValueError as error:
+            raise ServiceValidationError("Invalid stream session ID") from error
+        if len(session) != 16:
+            raise ServiceValidationError("Invalid stream session ID")
+        packet = (
+            LMSP_HEADER.pack(
+                stream.protocol.encode().ljust(4, b"\0")[:4],
+                int(str(stream.version.major)),
+                session,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                width,
+                height,
+                len(frame),
+            )
+            + frame
+        )
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.setblocking(False)
+                await asyncio.get_running_loop().sock_sendto(
+                    sock, packet, (self.coordinator.device.host, stream.port)
+                )
+        except OSError as error:
+            raise HomeAssistantError("Failed to send SKY gradient frame") from error
 
     @lametric_api_exception_handler(
         connection_error_message=(
@@ -371,6 +483,24 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         mask: str | None = None,
     ) -> None:
         """Send RGB pixel data to an active streaming session (SKY only)."""
+        rgb_data = await self._async_apply_stream_overlays(
+            session_id, rgb_data, clock, clock_color, mask
+        )
+        await self.coordinator.device.send_stream_data(
+            session_id=session_id,
+            rgb888_data=rgb_data,
+        )
+
+    async def _async_apply_stream_overlays(
+        self,
+        session_id: str,
+        rgb_data: bytes,
+        clock: bool,
+        clock_color: tuple[int, int, int] | None,
+        mask: str | None,
+        dimensions: tuple[int, int] | None = None,
+    ) -> bytes:
+        """Apply the selected mask and clock to one complete frame."""
         if clock_color is not None and not clock:
             raise ServiceValidationError("clock_color requires clock to be enabled")
         if mask == STREAM_MASK_NONE:
@@ -407,7 +537,8 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 else stream.canvas.pixel
             )
             layout = await self.coordinator.async_get_sky_layout()
-            if len(rgb_data) != canvas.size.width * canvas.size.height * 3:
+            width, height = dimensions or (canvas.size.width, canvas.size.height)
+            if len(rgb_data) != width * height * 3:
                 raise ServiceValidationError(
                     "Frame size does not match the stream canvas"
                 )
@@ -415,7 +546,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 raise ServiceValidationError("Frame exceeds the LMSP size limit")
             if mask is not None:
                 cells = await self.coordinator.async_get_sky_mask(
-                    mask, layout, canvas.size.width, canvas.size.height
+                    mask, layout, width, height
                 )
                 output = bytearray(rgb_data)
                 for index, value in enumerate(cells):
@@ -426,15 +557,12 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 try:
                     rgb_data = render_clock(
                         rgb_data,
-                        canvas.size.width,
-                        canvas.size.height,
+                        width,
+                        height,
                         layout,
                         dt_util.now(),
                         clock_color or (255, 255, 255),
                     )
                 except ValueError as error:
                     raise ServiceValidationError(str(error)) from error
-        await self.coordinator.device.send_stream_data(
-            session_id=session_id,
-            rgb888_data=rgb_data,
-        )
+        return rgb_data

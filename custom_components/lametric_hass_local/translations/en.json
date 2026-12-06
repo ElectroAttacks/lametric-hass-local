@@ -225,6 +225,36 @@
             "fields": {},
             "name": "Get SKY masks"
         },
+        "send_stream_gradient": {
+            "description": "Render and send a fading gradient using the active stream.",
+            "fields": {
+                "session_id": {
+                    "name": "Session ID",
+                    "description": "The session ID returned by start_stream."
+                },
+                "colors": {
+                    "name": "Colors",
+                    "description": "At least two RGB color triplets."
+                },
+                "gradient_angle": {
+                    "name": "Gradient angle",
+                    "description": "Gradient direction in degrees."
+                },
+                "clock": {
+                    "name": "Clock",
+                    "description": "Draw a clock over the frame."
+                },
+                "clock_color": {
+                    "name": "Clock color",
+                    "description": "Clock color; defaults to white."
+                },
+                "mask": {
+                    "name": "Mask",
+                    "description": "Mask ID, or -1 for none; triangle mode only."
+                }
+            },
+            "name": "Send stream gradient"
+        },
         "send_stream_data": {
             "description": "Push a frame of RGB pixel data to an active streaming session.",
             "fields": {
