@@ -17,6 +17,12 @@ FADE_BASE = 0.05
 FADE_SPEED = 0.005 * 30 / 2  # phase cycles per second, as in the device preset
 SETTLE_THRESHOLD = 0.01
 DEFAULT_TRANSITION = 0.4
+# Dimmed lights are shown brighter because the device's pixels look darker.
+LIFT_EXPONENT = 0.5
+LIFT_FLOOR = 0.45
+# The clock follows the brightness of the lights, a little brighter, never below this.
+FOREGROUND_GAIN = 1.45
+FOREGROUND_FLOOR = 0.45
 
 _FADE_LEVELS = bytes(
     round(255 * (FADE_BASE + (1 - FADE_BASE) * (1 - abs(2 * step / 256 - 1))))
@@ -24,6 +30,39 @@ _FADE_LEVELS = bytes(
 )
 
 Color = tuple[float, float, float]
+
+
+def _mix_lists(
+    start: Sequence[Color], end: Sequence[Color], progress: float
+) -> list[Color]:
+    return [
+        (
+            math.floor(a + (b - a) * progress + 0.5),
+            math.floor(c + (d - c) * progress + 0.5),
+            math.floor(e + (f - e) * progress + 0.5),
+        )
+        for (a, c, e), (b, d, f) in zip(start, end, strict=True)
+    ]
+
+
+def _lift(colors: Sequence[Color]) -> list[Color]:
+    """Raise dimmed colors while keeping their hue; black stays black."""
+    lifted: list[Color] = []
+    for color in colors:
+        strongest = max(color)
+        if strongest <= 0:
+            lifted.append(color)
+            continue
+        level = strongest / 255
+        gain = max(level**LIFT_EXPONENT, LIFT_FLOOR) / level
+        lifted.append(
+            (
+                min(255.0, math.floor(color[0] * gain + 0.5)),
+                min(255.0, math.floor(color[1] * gain + 0.5)),
+                min(255.0, math.floor(color[2] * gain + 0.5)),
+            )
+        )
+    return lifted
 
 
 def _spline(colors: Sequence[Color], position: float) -> Color:
@@ -57,7 +96,7 @@ def _spline(colors: Sequence[Color], position: float) -> Color:
 class GradientEffect(SkyEffect):
     """Render a smooth gradient whose pixels fade independently."""
 
-    OPTIONS = frozenset({"colors", "gradient_angle", "transition"})
+    OPTIONS = frozenset({"colors", "gradient_angle", "transition", "lift_brightness"})
 
     def configure(self, options: Mapping[str, Any], *, initial: bool) -> None:
         """Store options; new colors are approached smoothly, not applied at once."""
@@ -65,26 +104,39 @@ class GradientEffect(SkyEffect):
             if "colors" not in options:
                 raise ValueError("The gradient effect requires colors")
             self.transition = DEFAULT_TRANSITION
-            self.started = self._last = monotonic()
+            self.lift = False
+            self.started = monotonic()
             self._angle: float | None = None
             self._indices = b""
             self._tables: tuple[bytes, bytes, bytes] | None = None
-            self._current: list[Color] = []
-            self._target: list[Color] = []
+            self._shown: list[Color] = []
+            self._from: list[Color] = []
+            self._to: list[Color] = []
+            self._began = self.started
+            self._scale = 1.0
             self._offsets = random.randbytes(self.width * self.height)
         if "transition" in options:
             transition = float(options["transition"])
             if not math.isfinite(transition) or transition < 0:
                 raise ValueError("Transition must be a non-negative number")
             self.transition = transition
+        if "lift_brightness" in options:
+            self.lift = bool(options["lift_brightness"])
+            self._tables = None
         if "colors" in options:
             colors = [(float(r), float(g), float(b)) for r, g, b in options["colors"]]
             if len(colors) < 2:
                 raise ValueError("A gradient requires at least two colors")
-            if len(colors) != len(self._current):
-                self._current = list(colors)
-                self._tables = None
-            self._target = colors
+            if colors != self._to:
+                if len(colors) == len(self._shown) and self.transition > 0:
+                    # Blend linearly from what is shown now, restarting at each change.
+                    self._from = list(self._shown)
+                    self._began = monotonic()
+                else:
+                    self._shown = list(colors)
+                    self._from = list(colors)
+                    self._tables = None
+                self._to = colors
         if "gradient_angle" in options or initial:
             angle = float(options.get("gradient_angle", 0.0))
             if not math.isfinite(angle):
@@ -109,36 +161,39 @@ class GradientEffect(SkyEffect):
                 indices.append(round(max(0.0, min(1.0, position)) * (LUT_SIZE - 1)))
         return bytes(indices)
 
-    def _approach(self, now: float) -> None:
-        """Move the displayed colors toward the target, independent of frame rate."""
-        elapsed, self._last = max(0.0, now - self._last), now
-        if self._current == self._target:
-            return
-        share = (
+    def _blend(self, now: float) -> None:
+        """Move the shown colors along the linear transition to the target."""
+        progress = (
             1.0
             if self.transition <= 0
-            else 1 - math.exp(-3 * elapsed / self.transition)
+            else max(0.0, min(1.0, (now - self._began) / self.transition))
         )
-        moved: list[Color] = []
-        settled = True
-        for current, target in zip(self._current, self._target, strict=True):
-            color = (
-                current[0] + (target[0] - current[0]) * share,
-                current[1] + (target[1] - current[1]) * share,
-                current[2] + (target[2] - current[2]) * share,
-            )
-            if max(abs(color[i] - target[i]) for i in range(3)) < SETTLE_THRESHOLD:
-                color = target
-            else:
-                settled = False
-            moved.append(color)
-        self._current = list(self._target) if settled else moved
-        self._tables = None
+        shown = (
+            list(self._to)
+            if progress >= 1
+            else _mix_lists(self._from, self._to, progress)
+        )
+        if shown != self._shown:
+            self._shown = shown
+            self._tables = None
+
+    def foreground_scale(self) -> float:
+        """Return how bright foreground content such as the clock should be."""
+        return self._scale
 
     def _build_tables(self) -> tuple[bytes, bytes, bytes]:
-        samples = [
-            _spline(self._current, index / (LUT_SIZE - 1)) for index in range(LUT_SIZE)
-        ]
+        colors = _lift(self._shown) if self.lift else self._shown
+        self._scale = max(
+            FOREGROUND_FLOOR,
+            min(
+                1.0,
+                sum(max(color) for color in colors)
+                / len(colors)
+                / 255
+                * FOREGROUND_GAIN,
+            ),
+        )
+        samples = [_spline(colors, index / (LUT_SIZE - 1)) for index in range(LUT_SIZE)]
 
         def table(channel: int) -> bytes:
             return bytes(
@@ -150,7 +205,7 @@ class GradientEffect(SkyEffect):
 
     def render(self, now: float) -> Image.Image:
         """Render the gradient multiplied by the per-pixel fading level."""
-        self._approach(now)
+        self._blend(now)
         if self._tables is None:
             self._tables = self._build_tables()
         size = (self.width, self.height)

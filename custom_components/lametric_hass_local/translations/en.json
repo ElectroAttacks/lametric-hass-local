@@ -409,6 +409,10 @@
                 "mask": {
                     "name": "Mask",
                     "description": "Mask ID, or -1 for none; triangle mode only."
+                },
+                "lift_brightness": {
+                    "name": "Lift brightness",
+                    "description": "Show dimmed colors brighter, because the pixels of the SKY look darker than a lamp at the same level."
                 }
             }
         }

@@ -222,6 +222,10 @@ update_stream_renderer:
           max: 60
           step: 0.1
           unit_of_measurement: s
+    lift_brightness:
+      required: false
+      selector:
+        boolean:
     fps:
       required: false
       selector:

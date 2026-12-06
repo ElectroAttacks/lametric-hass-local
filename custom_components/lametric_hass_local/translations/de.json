@@ -409,6 +409,10 @@
                 "mask": {
                     "name": "Maske",
                     "description": "Masken-ID oder -1 f\u00fcr keine; nur im Dreieckmodus."
+                },
+                "lift_brightness": {
+                    "name": "Helligkeit anheben",
+                    "description": "Gedimmte Farben heller darstellen, weil die Pixel des SKY dunkler wirken als eine Lampe bei gleicher Stufe."
                 }
             }
         }

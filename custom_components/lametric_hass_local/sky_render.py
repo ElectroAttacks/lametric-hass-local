@@ -59,6 +59,10 @@ class SkyEffect(ABC):
     def configure(self, options: Mapping[str, Any], *, initial: bool) -> None:
         """Validate and store options; raise ValueError if they are unusable."""
 
+    def foreground_scale(self) -> float:
+        """Return a brightness factor for foreground content such as the clock."""
+        return 1.0
+
     @abstractmethod
     def render(self, now: float) -> Image.Image:
         """Render the frame for a monotonic timestamp as an RGB image."""
@@ -80,7 +84,7 @@ class SkyRenderer:
         fps: int,
         layout: SkyLayout | None = None,
         clock: bool = False,
-        clock_color: tuple[int, int, int] = (255, 255, 255),
+        clock_color: tuple[int, int, int] | None = None,
         mask: bytes | None = None,
         on_stopped: Callable[[], None] | None = None,
         on_stats: Callable[[], None] | None = None,
@@ -113,7 +117,7 @@ class SkyRenderer:
         self._layout = layout
         self._clock = clock
         self._clock_color = clock_color
-        self._clock_solid: Image.Image | None = None
+        self._clock_solid: tuple[tuple[int, int, int], Image.Image] | None = None
         self._clock_key: tuple[int, ...] | None = None
         self._clock_alpha: Image.Image | None = None
         self._mask: Image.Image | None = None
@@ -166,9 +170,8 @@ class SkyRenderer:
         if clock and self._layout is None:
             raise ValueError("The clock requires the SKY layout")
         self._clock = clock
-        if color is not None and color != self._clock_color:
+        if color is not None:
             self._clock_color = color
-            self._clock_solid = None
 
     def render(self, now: float) -> bytes:
         """Render one complete frame including mask and clock."""
@@ -189,9 +192,13 @@ class SkyRenderer:
             cells = Image.frombytes("L", (grid.width, grid.height), bytes(intensities))
             self._clock_alpha = cells.resize(self._size, Image.Resampling.NEAREST)
             self._clock_key = key
-        if self._clock_solid is None:
-            self._clock_solid = Image.new("RGB", self._size, self._clock_color)
-        return Image.composite(self._clock_solid, frame, self._clock_alpha)
+        color = self._clock_color
+        if color is None:
+            scale = self._effect.foreground_scale()
+            color = (int(255 * scale),) * 3
+        if self._clock_solid is None or self._clock_solid[0] != color:
+            self._clock_solid = (color, Image.new("RGB", self._size, color))
+        return Image.composite(self._clock_solid[1], frame, self._clock_alpha)
 
     def async_start(self) -> None:
         """Open the socket and start the background task."""

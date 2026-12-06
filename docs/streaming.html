@@ -386,7 +386,14 @@ data:
                         <tr>
                             <td><code>transition</code></td>
                             <td>number</td>
-                            <td>Seconds to blend to changed colors (0&#8211;60), default 0.4.</td>
+                            <td>Seconds of the linear blend from the shown colors to changed colors (0&#8211;60), default
+                                0.4. A new change restarts the blend from what is shown at that moment.</td>
+                        </tr>
+                        <tr>
+                            <td><code>lift_brightness</code></td>
+                            <td>boolean</td>
+                            <td>Show dimmed colors brighter (strongest channel raised by an exponent of 0.5, at
+                                least to 45&nbsp;%), because the device's pixels look darker than a lamp. Default off.</td>
                         </tr>
                         <tr>
                             <td><code>fps</code></td>
@@ -397,7 +404,8 @@ data:
                         <tr>
                             <td><code>clock</code>, <code>clock_color</code>, <code>mask</code></td>
                             <td>boolean, <code>[R, G, B]</code>, string</td>
-                            <td>Same behavior as for <code>send_stream_data</code>. A mask selected in the
+                            <td>Same behavior as for <code>send_stream_data</code>. Without <code>clock_color</code> the
+                                clock follows the brightness of the colors (45&#8211;100&nbsp;% white). A mask selected in the
                                 Streaming mask entity applies at start unless <code>mask</code> is given.</td>
                         </tr>
                     </tbody>

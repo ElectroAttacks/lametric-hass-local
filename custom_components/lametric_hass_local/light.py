@@ -36,6 +36,7 @@ from .const import (
     CONF_STREAM_EFFECT,
     CONF_STREAM_FPS,
     CONF_STREAM_GRADIENT_ANGLE,
+    CONF_STREAM_LIFT_BRIGHTNESS,
     CONF_STREAM_MASK,
     CONF_STREAM_RENDERER,
     CONF_STREAM_RGB_DATA,
@@ -206,6 +207,7 @@ RENDERER_OPTIONS: dict[Any, Any] = {
     vol.Optional(CONF_STREAM_COLORS): _coerce_gradient_colors,
     vol.Optional(CONF_STREAM_GRADIENT_ANGLE): _coerce_gradient_angle,
     vol.Optional(CONF_STREAM_TRANSITION): _coerce_transition,
+    vol.Optional(CONF_STREAM_LIFT_BRIGHTNESS): bool,
 }
 START_RENDERER_SCHEMA = vol.Schema(
     {vol.Required(CONF_STREAM_EFFECT): vol.In(list(EFFECTS)), **RENDERER_OPTIONS}
@@ -494,7 +496,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             "effect": effect,
             "fps": fps,
             "clock": clock,
-            "clock_color": clock_color or (255, 255, 255),
+            "clock_color": clock_color,
             "layout": layout,
             "mask": cells,
         }

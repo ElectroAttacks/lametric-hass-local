@@ -1,6 +1,7 @@
 """Tests for the SKY background renderer and the gradient effect."""
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -46,28 +47,60 @@ def test_gradient_renders_complete_frames_and_fades_over_time() -> None:
     assert first != later
 
 
-def test_gradient_smooths_color_changes_without_jumps() -> None:
+def test_gradient_blends_linearly_and_restarts_on_change() -> None:
     effect = GradientEffect(
         4, 1, {"colors": [(0, 0, 0), (0, 0, 0)], "gradient_angle": 0, "transition": 1}
     )
-    effect.update({"colors": [(200, 0, 0), (200, 0, 0)]})
-    start = effect._last
-    seen = []
-    for step in range(1, 31):
-        effect.render(start + step / 30)
-        seen.append(effect._current[0][0])
-    assert all(a < b for a, b in zip(seen, seen[1:], strict=False) if b < 200)
-    assert 0 < seen[0] < 100 < seen[-1] <= 200
-    assert max(b - a for a, b in zip(seen, seen[1:], strict=False)) < 60
-    effect.render(start + 60)
-    assert effect._current == effect._target
+    with patch("custom_components.lametric_hass_local.sky_gradient.monotonic") as clock:
+        clock.return_value = 100.0
+        effect.update({"colors": [(200, 0, 0), (200, 0, 0)]})
+        effect.render(100.25)
+        assert effect._shown[0][0] == 50
+        effect.render(100.5)
+        assert effect._shown[0][0] == 100
+        # A new target starts from what is shown, not from the old target.
+        clock.return_value = 100.5
+        effect.update({"colors": [(0, 0, 0), (0, 0, 0)]})
+        effect.render(101.0)
+        assert effect._shown[0][0] == 50
+        effect.render(102.0)
+        assert effect._shown[0][0] == 0
+
+
+def test_gradient_ignores_unchanged_colors() -> None:
+    effect = _effect(transition=1)
+    effect.render(effect.started + 5)
+    shown = list(effect._shown)
+    effect.update({"colors": list(effect._to)})
+    effect.render(effect.started + 5.1)
+    assert effect._shown == shown
 
 
 def test_gradient_without_transition_changes_at_once() -> None:
     effect = _effect(transition=0)
     effect.update({"colors": [(10, 10, 10)] * 5})
-    effect.render(effect._last)
-    assert effect._current == [(10.0, 10.0, 10.0)] * 5
+    effect.render(effect.started + 1)
+    assert effect._shown == [(10.0, 10.0, 10.0)] * 5
+
+
+def test_gradient_lift_brightens_dim_colors_but_keeps_black() -> None:
+    plain = _effect(colors=[(0, 0, 0), (25, 0, 0)])
+    lifted = _effect(colors=[(0, 0, 0), (25, 0, 0)], lift_brightness=True)
+    plain.render(plain.started)
+    lifted.render(lifted.started)
+    assert plain._build_tables()[0][255] == 25
+    # level 25/255 lifts to max(0.31, 0.45) -> about 115
+    assert 110 <= lifted._build_tables()[0][255] <= 120
+    assert lifted._build_tables()[0][0] == 0
+
+
+def test_gradient_foreground_scale_follows_brightness() -> None:
+    dark = _effect(colors=[(0, 0, 0), (0, 0, 0)])
+    bright = _effect(colors=[(255, 0, 0), (255, 0, 0)])
+    dark.render(dark.started)
+    bright.render(bright.started)
+    assert dark.foreground_scale() == 0.45
+    assert bright.foreground_scale() == 1.0
 
 
 def test_gradient_rejects_bad_options() -> None:
@@ -255,3 +288,18 @@ def test_renderer_measures_actual_fps_and_warns_when_slow() -> None:
     assert stats
     assert renderer.actual_fps is not None
     assert 5 <= renderer.actual_fps <= 12
+
+
+def test_clock_color_follows_brightness_unless_set() -> None:
+    layout = parse_layout(_layout({"x": 0, "y": 0, "width": 8, "height": 8}))
+    effect = GradientEffect(
+        96, 96, {"colors": [(0, 0, 0), (0, 0, 0)], "gradient_angle": 0}
+    )
+    renderer = _renderer(effect, layout=layout, clock=True)
+    now = datetime(2026, 1, 1, 12, 30, 0, tzinfo=UTC)
+    with patch("homeassistant.util.dt.now", return_value=now):
+        dimmed = max(renderer.render(effect.started + 1))
+        renderer.set_clock(True, (255, 255, 255))
+        full = max(renderer.render(effect.started + 1))
+    assert full > 0
+    assert dimmed == pytest.approx(full * 0.45, abs=2)
