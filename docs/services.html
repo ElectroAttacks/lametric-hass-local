@@ -684,9 +684,9 @@ data:
                             <td>yes</td>
                             <td>&#8212;</td>
                             <td>string</td>
-                            <td>ID of the action to trigger. Available action IDs are listed in the
-                                <code>actions</code> state attribute of the scene entity. Common examples:
-                                <code>next</code>, <code>prev</code>, <code>start</code>,
+                            <td>ID of the action to trigger. Must be one of the actions the app
+                                publishes; unknown IDs are rejected with a list of the available ones.
+                                Common examples: <code>next</code>, <code>prev</code>, <code>start</code>,
                                 <code>reset</code>.
                             </td>
                         </tr>
@@ -695,11 +695,11 @@ data:
                             <td>no</td>
                             <td>&#8212;</td>
                             <td>object (key-value map)</td>
-                            <td>Optional parameters required by the action. The accepted keys and their
-                                types are listed in the <code>actions</code> state attribute of the scene
-                                entity as a list of action entries (required parameters carry a trailing
-                                <code>*</code>). The service payload itself still uses
-                                <code>action_parameters</code> as a normal object/dict.
+                            <td>Parameters for the action as a normal object/dict. The payload is
+                                validated against the parameter definitions the app publishes for the
+                                action: required parameters must be present, unknown parameters are
+                                rejected, and values are coerced to the declared data type
+                                (<code>bool</code>, <code>int</code>, <code>string</code>).
                             </td>
                         </tr>
                         <tr>

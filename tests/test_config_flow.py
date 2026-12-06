@@ -635,9 +635,14 @@ def _make_options_flow(config_entry: MagicMock) -> tuple[Any, Any]:
 
 def _make_options_config_entry(**data: Any) -> MagicMock:
     """Build a fake config entry with a mocked coordinator as runtime_data."""
+    from homeassistant.config_entries import ConfigEntryState
+    from lametric import DeviceModels
+
     config_entry = MagicMock()
     config_entry.data = data
+    config_entry.state = ConfigEntryState.LOADED
     coordinator = MagicMock()
+    coordinator.data.model = DeviceModels.TIME
     coordinator.private_device.request_login = AsyncMock()
     coordinator.private_device.answer_login = AsyncMock()
     coordinator.private_device.answer_login_color = AsyncMock()
@@ -696,6 +701,43 @@ def test_options_init_shows_menu_when_already_paired() -> None:
     assert set(result_dict["menu_options"]) == {"pair", "forget"}
 
 
+def test_options_init_aborts_for_legacy_time_model() -> None:
+    """The legacy TIME (LM ...) cannot answer the web_admin password challenge."""
+    from lametric import DeviceModels
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.runtime_data.data.model = DeviceModels.LEGACY_TIME
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_init())
+    finally:
+        patcher.stop()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == "abort"
+    assert result_dict["reason"] == "not_supported"
+    config_entry.runtime_data.private_device.request_login.assert_not_awaited()
+
+
+def test_options_init_aborts_when_entry_is_not_loaded() -> None:
+    """Pairing needs the loaded coordinator; an unloaded entry aborts cleanly."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    config_entry = _make_options_config_entry(api_key="device-key")
+    config_entry.state = ConfigEntryState.SETUP_RETRY
+    flow, patcher = _make_options_flow(config_entry)
+
+    try:
+        result = asyncio.run(flow.async_step_init())
+    finally:
+        patcher.stop()
+
+    result_dict = cast(dict[str, Any], result)
+    assert result_dict["type"] == "abort"
+    assert result_dict["reason"] == "cannot_connect"
+
+
 def test_options_forget_removes_stored_credentials() -> None:
     """The forget step removes private_key/private_password and reloads."""
     config_entry = _make_options_config_entry(
@@ -752,6 +794,23 @@ def test_options_pair_routes_color_challenge() -> None:
         patcher.stop()
 
     assert cast(dict[str, Any], result)["step_id"] == "pair_color"
+
+
+def test_color_challenge_options_show_visual_swatches() -> None:
+    """Challenge colors should be labeled with an emoji swatch, not hex only."""
+    from custom_components.lametric_hass_local.config_flow import (
+        _color_challenge_option,
+    )
+
+    assert _color_challenge_option("ff0000") == {
+        "value": "ff0000",
+        "label": "\U0001f7e5 #FF0000",
+    }
+    assert _color_challenge_option("00ff00")["label"].startswith("\U0001f7e9")
+    assert _color_challenge_option("0000ff")["label"].startswith("\U0001f7e6")
+    assert _color_challenge_option("ffffff")["label"].startswith("\u2b1c")
+    # Unparsable values fall back to a plain hex label.
+    assert _color_challenge_option("xyz") == {"value": "xyz", "label": "#XYZ"}
 
 
 def test_options_pair_aborts_on_connection_error() -> None:

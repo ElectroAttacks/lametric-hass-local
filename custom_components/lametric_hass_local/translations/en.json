@@ -31,6 +31,7 @@
     "options": {
         "abort": {
             "cannot_connect": "Failed to connect to the device.",
+            "not_supported": "The undocumented Private API cannot be paired on this device model, because its login requires a password that is not known.",
             "pair_failed": "The login was not confirmed, expired, or was canceled on the device."
         },
         "progress": {
@@ -68,6 +69,8 @@
                     }
                 },
                 "abort": {
+                    "cannot_connect": "The device could not be reached to start pairing. Check that it is online and try again.",
+                    "not_supported": "The undocumented Private API cannot be paired on this device model, because its login requires a password that is not known.",
                     "pairing_started": "Pairing started. Follow the instructions shown on the device."
                 }
             }
@@ -169,7 +172,7 @@
                     "name": "Action ID"
                 },
                 "action_parameters": {
-                    "description": "Optional parameters required by the action.",
+                    "description": "Parameters for the action, validated against the action parameters the app publishes.",
                     "name": "Action parameters"
                 },
                 "visible": {

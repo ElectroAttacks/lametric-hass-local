@@ -110,7 +110,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         device_state = await self._async_fetch_device_state()
         await self._async_refresh_apps_if_needed()
         await self._async_refresh_stream_state(device_state)
-        await self._async_refresh_private_data_if_needed()
+        await self._async_refresh_private_data_if_needed(device_state)
 
         return device_state
 
@@ -224,7 +224,9 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
                 error,
             )
 
-    async def _async_refresh_private_data_if_needed(self) -> None:
+    async def _async_refresh_private_data_if_needed(
+        self, device_state: DeviceState
+    ) -> None:
         """Refresh Private API settings on first load and then on a slower cadence.
 
         The Private API is undocumented and reverse-engineered: plain HTTP on
@@ -233,7 +235,15 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         versions. Any failure here only clears ``private_data`` so dependent
         entities become unavailable - it never fails the primary coordinator
         update or triggers reauth.
+
+        The legacy TIME (model "LM ...") is skipped entirely: its only login
+        challenge asks for the web_admin password, which the user does not
+        know, so the Private API is never offered for it.
         """
+        if device_state.model == DeviceModels.LEGACY_TIME:
+            self.private_data = None
+            return
+
         if (
             self._last_private_refresh is not None
             and monotonic() - self._last_private_refresh

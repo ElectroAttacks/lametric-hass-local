@@ -12,6 +12,7 @@ from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -39,6 +40,7 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from homeassistant.util.network import is_link_local
 from lametric import (
     BuiltinSound,
+    DeviceModels,
     IconType,
     LaMetricApiError,
     LaMetricConnectionError,
@@ -61,6 +63,44 @@ from .const import (
     PRIVATE_API_LOGIN_POLL_INTERVAL,
 )
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
+
+# Emoji swatches used to render the colors of a pick-color login challenge
+# visually: the SelectSelector only supports plain-text labels, so the closest
+# colored square (by RGB distance) is prefixed to the hex code.
+_COLOR_SWATCHES: tuple[tuple[str, tuple[int, int, int]], ...] = (
+    ("\U0001f7e5", (255, 0, 0)),  # 🟥 red
+    ("\U0001f7e7", (255, 128, 0)),  # 🟧 orange
+    ("\U0001f7e8", (255, 255, 0)),  # 🟨 yellow
+    ("\U0001f7e9", (0, 255, 0)),  # 🟩 green
+    ("\U0001f7e6", (0, 128, 255)),  # 🟦 blue
+    ("\U0001f7ea", (160, 0, 255)),  # 🟪 purple
+    ("\U0001f7eb", (139, 69, 19)),  # 🟫 brown
+    ("\u2b1b", (0, 0, 0)),  # ⬛ black
+    ("\u2b1c", (255, 255, 255)),  # ⬜ white
+)
+
+
+def _color_challenge_option(color: str) -> SelectOptionDict:
+    """Build a select option showing a challenge color visually.
+
+    ``color`` is a hex RGB string without "#", as offered by the device's
+    pick-color login challenge. Unparsable values fall back to hex-only.
+    """
+    try:
+        red, green, blue = (int(color[index : index + 2], 16) for index in (0, 2, 4))
+    except IndexError, ValueError:
+        return SelectOptionDict(value=color, label=f"#{color.upper()}")
+
+    swatch, _ = min(
+        _COLOR_SWATCHES,
+        key=lambda entry: (
+            (entry[1][0] - red) ** 2
+            + (entry[1][1] - green) ** 2
+            + (entry[1][2] - blue) ** 2
+        ),
+    )
+
+    return SelectOptionDict(value=color, label=f"{swatch} #{color.upper()}")
 
 
 class LaMetricConfigFlowHandler(ConfigFlow, domain=DOMAIN):
@@ -362,6 +402,15 @@ class LaMetricOptionsFlowHandler(OptionsFlow):
     ) -> ConfigFlowResult:
         """Start pairing directly, or offer to re-pair/forget when already paired."""
 
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="cannot_connect")
+
+        # The legacy TIME (model "LM ...") only offers the web_admin password
+        # challenge, and that password is not known to the user - the Private
+        # API can never be paired there, so don't offer it at all.
+        if self._coordinator.data.model == DeviceModels.LEGACY_TIME:
+            return self.async_abort(reason="not_supported")
+
         if not self.config_entry.data.get(CONF_PRIVATE_KEY):
             return await self.async_step_pair()
 
@@ -456,10 +505,7 @@ class LaMetricOptionsFlowHandler(OptionsFlow):
                 {
                     vol.Required("color"): SelectSelector(
                         SelectSelectorConfig(
-                            options=[
-                                SelectOptionDict(value=color, label=f"#{color.upper()}")
-                                for color in colors
-                            ]
+                            options=[_color_challenge_option(color) for color in colors]
                         )
                     )
                 }

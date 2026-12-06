@@ -31,6 +31,7 @@
     "options": {
         "abort": {
             "cannot_connect": "Verbindung zum Ger\u00e4t fehlgeschlagen.",
+            "not_supported": "Die undokumentierte Private API kann bei diesem Ger\u00e4temodell nicht gekoppelt werden, da ihr Login ein unbekanntes Passwort erfordert.",
             "pair_failed": "Der Login wurde nicht best\u00e4tigt, ist abgelaufen oder wurde am Ger\u00e4t abgebrochen."
         },
         "progress": {
@@ -68,6 +69,8 @@
                     }
                 },
                 "abort": {
+                    "cannot_connect": "Das Ger\u00e4t konnte zum Starten der Kopplung nicht erreicht werden. Pr\u00fcfe, ob es online ist, und versuche es erneut.",
+                    "not_supported": "Die undokumentierte Private API kann bei diesem Ger\u00e4temodell nicht gekoppelt werden, da ihr Login ein unbekanntes Passwort erfordert.",
                     "pairing_started": "Kopplung gestartet. Folge den Anweisungen am Ger\u00e4t."
                 }
             }
@@ -169,7 +172,7 @@
                     "name": "Aktions-ID"
                 },
                 "action_parameters": {
-                    "description": "Optionale Parameter, die von der Aktion ben\u00f6tigt werden.",
+                    "description": "Parameter der Aktion. Sie werden gegen die von der App ver\u00f6ffentlichten Aktionsparameter validiert.",
                     "name": "Aktionsparameter"
                 },
                 "visible": {

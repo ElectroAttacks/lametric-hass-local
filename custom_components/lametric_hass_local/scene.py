@@ -14,7 +14,7 @@ from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
     async_get_current_platform,
 )
-from lametric.device_apps import App, Widget
+from lametric.device_apps import App, Parameter, Widget
 
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
 from .entity import LaMetricEntity
@@ -25,6 +25,32 @@ ATTR_ACTION_PARAMETERS = "action_parameters"  # Optional action parameters
 ATTR_ACTION_VISIBLE = "visible"  # Bring widget to foreground on activation
 
 SERVICE_ACTIVATE_ACTION = "activate_action"
+
+# Validators for the parameter data types LaMetric apps publish in their
+# action definitions, used to build the input schema of one action.
+_PARAMETER_VALIDATORS: dict[str, Any] = {
+    "bool": vol.Boolean(),
+    "int": vol.Coerce(int),
+    "string": vol.Coerce(str),
+}
+
+
+def _build_action_schema(parameters: dict[str, Parameter]) -> vol.Schema:
+    """Build the input schema of one widget action from its parameter spec.
+
+    The app's published action definitions are the source of truth: required
+    parameters must be present, unknown parameters are rejected, and values
+    are coerced to the declared data type where it is known.
+    """
+    schema: dict[Any, Any] = {}
+
+    for name, parameter in parameters.items():
+        marker = vol.Required(name) if parameter.required else vol.Optional(name)
+        schema[marker] = _PARAMETER_VALIDATORS.get(
+            parameter.data_type, lambda value: value
+        )
+
+    return vol.Schema(schema)
 
 
 def _scene_unique_id(serial_number: str, app_id: str, widget_id: str) -> str:
@@ -148,30 +174,15 @@ class LaMetricSceneEntity(LaMetricEntity, SceneEntity):
 
     @property  # pyright: ignore[reportIncompatibleMethodOverride]
     def extra_state_attributes(self) -> Mapping[str, Any] | None:
-        """Return visibility and available actions with their parameter signatures."""
+        """Return whether the widget is currently visible on the device.
+
+        The app's action definitions are deliberately not exposed here; they
+        are only used to validate activate_action service calls and to build
+        each action's input schema.
+        """
         widget = self._widget
-        app = self._app
-        actions: list[dict[str, dict[str, str]]] = []
 
-        if app is not None and app.actions:
-            for action_id, params in app.actions.items():
-                actions.append(
-                    {
-                        action_id: {
-                            name: (
-                                f"{param.data_type}*"
-                                if param.required
-                                else param.data_type
-                            )
-                            for name, param in params.items()
-                        }
-                    }
-                )
-
-        return {
-            "is_visible": False if widget is None else widget.visible,
-            "actions": actions,
-        }
+        return {"is_visible": False if widget is None else widget.visible}
 
     @lametric_api_exception_handler  # type: ignore[arg-type]
     # pyright: ignore[reportIncompatibleMethodOverride]
@@ -203,21 +214,20 @@ class LaMetricSceneEntity(LaMetricEntity, SceneEntity):
                 f"Available actions: {available}"
             )
 
-        missing = [
-            name
-            for name, param in actions[action_id].items()
-            if param.required and (action_parameters or {}).get(name) is None
-        ]
-        if missing:
-            raise ValueError(
-                f"Action '{action_id}' requires parameter(s): {', '.join(missing)}"
+        try:
+            action_parameters = _build_action_schema(actions[action_id])(
+                action_parameters or {}
             )
+        except vol.Invalid as error:
+            raise ValueError(
+                f"Invalid parameters for action '{action_id}': {error}"
+            ) from error
 
         await self.coordinator.device.activate_action(
             app_id=app.id,
             widget_id=self._widget_id,
             action_id=action_id,
-            action_parameters=action_parameters,
+            action_parameters=action_parameters or None,
             visible=visible,
         )
         await self.coordinator.async_request_refresh()

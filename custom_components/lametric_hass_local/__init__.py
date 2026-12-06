@@ -11,6 +11,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import discovery
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
+from lametric import DeviceModels
 
 from .const import CONF_PRIVATE_KEY, DOMAIN, ISSUE_PRIVATE_API_NOT_PAIRED, PLATFORMS
 from .coordinator import LaMetricConfigEntry, LaMetricCoordinator
@@ -64,10 +65,17 @@ def _async_update_pairing_issue(
     The issue is purely informational and ignorable - most entities work
     fine with the device API key alone - but it gives a reusable, discoverable
     entry point to pair a device after the fact, via Settings > Repairs.
+
+    The legacy TIME (model "LM ...") is skipped entirely: its only login
+    challenge asks for the web_admin password, which the user does not know,
+    so the Private API can never be paired there.
     """
     issue_id = f"{ISSUE_PRIVATE_API_NOT_PAIRED}_{config_entry.entry_id}"
 
-    if config_entry.data.get(CONF_PRIVATE_KEY):
+    if (
+        config_entry.data.get(CONF_PRIVATE_KEY)
+        or config_entry.runtime_data.data.model == DeviceModels.LEGACY_TIME
+    ):
         ir.async_delete_issue(hass, DOMAIN, issue_id)
         return
 

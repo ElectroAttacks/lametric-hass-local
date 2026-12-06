@@ -199,3 +199,32 @@ def test_async_setup_entry_creates_issue_when_not_paired(
     assert mock_ir.async_create_issue.call_args.args[2] == (
         f"private_api_not_paired_{entry.entry_id}"
     )
+
+
+def test_async_setup_entry_skips_issue_for_legacy_time(
+    coordinator: MagicMock,
+) -> None:
+    """The legacy TIME (LM ...) can never pair the Private API - no issue."""
+    from dataclasses import replace as dc_replace
+
+    from lametric import DeviceModels
+
+    hass = _make_hass()
+    entry = _make_config_entry(coordinator)
+    entry.data = {}
+    coordinator.data = dc_replace(coordinator.data, model=DeviceModels.LEGACY_TIME)
+    coordinator.async_config_entry_first_refresh = AsyncMock()
+
+    with (
+        patch(
+            "custom_components.lametric_hass_local.LaMetricCoordinator",
+            return_value=coordinator,
+        ),
+        patch("custom_components.lametric_hass_local.ir") as mock_ir,
+    ):
+        asyncio.run(async_setup_entry(hass, entry))
+
+    mock_ir.async_create_issue.assert_not_called()
+    mock_ir.async_delete_issue.assert_called_once_with(
+        hass, DOMAIN, f"private_api_not_paired_{entry.entry_id}"
+    )

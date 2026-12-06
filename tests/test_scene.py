@@ -124,7 +124,7 @@ def test_extra_state_attributes_expose_is_visible(coordinator: MagicMock) -> Non
     """Scene attributes should expose whether the widget is currently visible."""
     entity = _make_scene(coordinator, visible=True)
 
-    assert entity.extra_state_attributes == {"is_visible": True, "actions": []}
+    assert entity.extra_state_attributes == {"is_visible": True}
 
 
 def test_extra_state_attributes_mark_missing_widget_not_visible(
@@ -134,43 +134,20 @@ def test_extra_state_attributes_mark_missing_widget_not_visible(
     entity = _make_scene(coordinator)
     coordinator.apps["com.lametric.clock"].widgets = {}
 
-    assert entity.extra_state_attributes == {"is_visible": False, "actions": []}
+    assert entity.extra_state_attributes == {"is_visible": False}
 
 
-def test_extra_state_attributes_actions_with_parameters(coordinator: MagicMock) -> None:
-    """Actions should be serialised as name→data_type, required marked with '*'."""
-    required_param = MagicMock()
-    required_param.data_type = "int"
-    required_param.required = True
+def test_extra_state_attributes_do_not_expose_actions(coordinator: MagicMock) -> None:
+    """Action definitions are used for service validation, not as attributes."""
+    param = MagicMock()
+    param.data_type = "int"
+    param.required = True
 
-    optional_param = MagicMock()
-    optional_param.data_type = "string"
-    optional_param.required = False
-
-    entity = _make_scene(
-        coordinator,
-        actions={
-            "timer.start": {"duration": required_param},
-            "timer.reset": {"label": optional_param},
-        },
-    )
-
-    assert entity.extra_state_attributes == {
-        "is_visible": True,
-        "actions": [
-            {"timer.start": {"duration": "int*"}},
-            {"timer.reset": {"label": "string"}},
-        ],
-    }
-
-
-def test_extra_state_attributes_actions_empty_when_none(coordinator: MagicMock) -> None:
-    """actions attribute should be an empty list when the app exposes no actions."""
-    entity = _make_scene(coordinator, actions=None)
+    entity = _make_scene(coordinator, actions={"timer.start": {"duration": param}})
 
     attrs = entity.extra_state_attributes
     assert attrs is not None
-    assert attrs["actions"] == []
+    assert "actions" not in attrs
 
 
 def test_available_false_when_widget_is_missing(coordinator: MagicMock) -> None:
@@ -285,6 +262,74 @@ def test_activate_action_raises_for_missing_required_param(
             activate_action(
                 action_id="configure",
                 action_parameters={},
+            )
+        )
+
+
+def test_activate_action_coerces_parameters_to_declared_types(
+    coordinator: MagicMock, mock_hass: MagicMock
+) -> None:
+    """Parameter values should be coerced to the data types the app declares."""
+    coordinator.device.activate_action = AsyncMock()
+    duration = MagicMock()
+    duration.data_type = "int"
+    duration.required = True
+    label = MagicMock()
+    label.data_type = "string"
+    label.required = False
+    entity = _make_scene(
+        coordinator, actions={"configure": {"duration": duration, "label": label}}
+    )
+    entity.hass = mock_hass
+    activate_action = cast(Any, entity)._async_activate_action
+
+    asyncio.run(
+        activate_action(
+            action_id="configure",
+            action_parameters={"duration": "90", "label": 5},
+        )
+    )
+
+    passed = coordinator.device.activate_action.call_args.kwargs["action_parameters"]
+    assert passed == {"duration": 90, "label": "5"}
+
+
+def test_activate_action_raises_for_unknown_parameter(
+    coordinator: MagicMock, mock_hass: MagicMock
+) -> None:
+    """Parameters the app does not publish for the action should be rejected."""
+    param = MagicMock()
+    param.data_type = "int"
+    param.required = False
+    entity = _make_scene(coordinator, actions={"configure": {"duration": param}})
+    entity.hass = mock_hass
+    activate_action = cast(Any, entity)._async_activate_action
+
+    with pytest.raises(ValueError, match="typo"):
+        asyncio.run(
+            activate_action(
+                action_id="configure",
+                action_parameters={"typo": 1},
+            )
+        )
+
+
+def test_activate_action_raises_for_untyped_parameter_value(
+    coordinator: MagicMock, mock_hass: MagicMock
+) -> None:
+    """A value that cannot be coerced to the declared type should be rejected."""
+    param = MagicMock()
+    param.data_type = "int"
+    param.required = True
+    entity = _make_scene(coordinator, actions={"configure": {"duration": param}})
+    entity.hass = mock_hass
+    activate_action = cast(Any, entity)._async_activate_action
+
+    with pytest.raises(ValueError, match="duration"):
+        asyncio.run(
+            activate_action(
+                action_id="configure",
+                action_parameters={"duration": "soon"},
             )
         )
 

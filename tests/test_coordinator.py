@@ -456,8 +456,24 @@ def test_private_data_not_refreshed_again_inside_ttl(
         ),
         patch.object(_FakePrivateDevice, "get_autoupdate") as get_autoupdate,
     ):
-        asyncio.run(coordinator._async_refresh_private_data_if_needed())
+        asyncio.run(coordinator._async_refresh_private_data_if_needed(device_state))
 
+    get_autoupdate.assert_not_called()
+
+
+def test_private_data_refresh_skipped_for_legacy_time(
+    device_state: DeviceState,
+) -> None:
+    """The legacy TIME (LM ...) cannot pair the Private API, so never query it."""
+    legacy_state = dc_replace(device_state, model=DeviceModels.LEGACY_TIME)
+    coordinator = _make_coordinator(_FakeDevice(state=legacy_state, apps={}))
+    coordinator.private_data = MagicMock()
+
+    with patch.object(_FakePrivateDevice, "get_autoupdate") as get_autoupdate:
+        result = asyncio.run(coordinator._async_update_data())
+
+    assert result == legacy_state
+    assert coordinator.private_data is None
     get_autoupdate.assert_not_called()
 
 
@@ -474,7 +490,7 @@ def test_private_data_refresh_timestamp_updates_even_on_failure(
         "custom_components.lametric_hass_local.coordinator.monotonic",
         return_value=500.0,
     ):
-        asyncio.run(coordinator._async_refresh_private_data_if_needed())
+        asyncio.run(coordinator._async_refresh_private_data_if_needed(device_state))
 
     assert coordinator._last_private_refresh == 500.0
     assert coordinator.private_data is None
