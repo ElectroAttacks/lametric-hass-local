@@ -22,7 +22,6 @@ from .sky_layout import SkyLayout, clock_intensities
 LMSP_HEADER = struct.Struct("<4sH16sBBBBHHHHH")
 MAX_UDP_PAYLOAD = 65507
 MAX_FPS = 30
-MAX_SEND_FAILURES = 30
 STATS_WINDOW = 5.0
 
 
@@ -241,26 +240,28 @@ class SkyRenderer:
     async def _run(self, sock: socket.socket) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time()
-        failures = 0
+        failing = False
         window_start, window_frames = loop.time(), 0
         try:
             while True:
                 try:
                     packet = self._header + self.render(monotonic())
                     sock.send(packet)
-                    failures = 0
                     window_frames += 1
+                    if failing:
+                        LOGGER.info("The SKY receives frames again")
+                        failing = False
                 except BlockingIOError:
                     # Send buffer full: drop the frame like any lost UDP datagram.
                     pass
                 except OSError as error:
-                    failures += 1
-                    if failures == 1:
-                        LOGGER.warning("Failed to send SKY frame: %s", error)
-                    if failures >= MAX_SEND_FAILURES:
-                        raise HomeAssistantError(
-                            "Stopped the SKY renderer after repeated send failures"
-                        ) from error
+                    # UDP has no delivery guarantee: keep going, the device may only
+                    # be busy or briefly unreachable. Only stop_stream ends the stream.
+                    if not failing:
+                        LOGGER.warning(
+                            "Failed to send SKY frames, will keep trying: %s", error
+                        )
+                        failing = True
                 elapsed = loop.time() - window_start
                 if elapsed >= STATS_WINDOW:
                     actual = window_frames / elapsed

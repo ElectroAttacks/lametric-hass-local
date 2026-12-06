@@ -224,10 +224,7 @@ def test_renderer_keeps_running_when_the_send_buffer_is_full() -> None:
         sock = MagicMock()
         sock.send.side_effect = full
         renderer = _renderer(_effect(), fps=30)
-        with (
-            _network(asyncio.get_running_loop(), sock),
-            patch.object(sky_render, "MAX_SEND_FAILURES", 3),
-        ):
+        with _network(asyncio.get_running_loop(), sock):
             await renderer.async_start()
             await asyncio.sleep(0.3)
             assert renderer.running
@@ -237,23 +234,35 @@ def test_renderer_keeps_running_when_the_send_buffer_is_full() -> None:
     assert len(attempts) > 3
 
 
-def test_renderer_reports_stop_after_repeated_send_failures() -> None:
-    stopped = []
+def test_renderer_keeps_running_through_send_failures_and_recovers() -> None:
+    sent: list[bytes] = []
+    state = {"fail": True}
+
+    def send(packet: bytes) -> None:
+        if state["fail"]:
+            raise OSError("unreachable")
+        sent.append(packet)
 
     async def run() -> None:
         sock = MagicMock()
-        sock.send.side_effect = OSError("unreachable")
-        renderer = _renderer(_effect(), fps=30, on_stopped=lambda: stopped.append(True))
+        sock.send.side_effect = send
+        renderer = _renderer(_effect(), fps=30)
         with (
             _network(asyncio.get_running_loop(), sock),
-            patch.object(sky_render, "MAX_SEND_FAILURES", 3),
+            patch("custom_components.lametric_hass_local.sky_render.LOGGER") as log,
         ):
             await renderer.async_start()
             await asyncio.sleep(0.3)
-            assert not renderer.running
+            assert renderer.running
+            state["fail"] = False
+            await asyncio.sleep(0.2)
+            assert renderer.running
+            await renderer.async_stop()
+            log.warning.assert_called_once()
+            log.info.assert_called_once()
 
     asyncio.run(run())
-    assert stopped == [True]
+    assert sent
 
 
 def test_renderer_start_fails_cleanly_when_the_device_cannot_be_reached() -> None:
