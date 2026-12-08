@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import struct
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -23,6 +24,8 @@ LMSP_HEADER = struct.Struct("<4sH16sBBBBHHHHH")
 MAX_UDP_PAYLOAD = 65507
 MAX_FPS = 30
 STATS_WINDOW = 5.0
+# How long async_stop waits for the render thread to notice it was asked to stop.
+JOIN_TIMEOUT = 2.0
 
 
 def check_frame_size(width: int, height: int) -> None:
@@ -91,6 +94,9 @@ class SkyRenderer:
         session = bytes.fromhex(session_id)
         if len(session) != 16:
             raise ValueError("Invalid stream session ID")
+        # Guards everything the render thread reads that the HA loop can mutate:
+        # the effect, fps, mask, clock overlay and layout.
+        self._lock = threading.Lock()
         self._hass = hass
         self._effect = effect
         self._host, self._port = host, port
@@ -121,7 +127,8 @@ class SkyRenderer:
         self._mask: Image.Image | None = None
         self.set_mask(mask)
         self._on_stopped = on_stopped
-        self._task: asyncio.Task[None] | None = None
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
         self._socket: socket.socket | None = None
 
     @property
@@ -130,19 +137,39 @@ class SkyRenderer:
         return self._effect
 
     @property
+    def fps(self) -> int:
+        """Return the target send rate."""
+        with self._lock:
+            return self._fps
+
+    @fps.setter
+    def fps(self, value: int) -> None:
+        """Change the target send rate; takes effect on the next frame."""
+        with self._lock:
+            self._fps = value
+
+    def update_effect(self, options: Mapping[str, Any]) -> None:
+        """Update the running effect's options without racing the render thread."""
+        with self._lock:
+            self._effect.update(options)
+
+    @property
     def running(self) -> bool:
         """Return whether frames are currently being sent."""
-        return self._task is not None and not self._task.done()
+        return self._thread is not None and self._thread.is_alive()
 
     def set_mask(self, cells: bytes | None) -> None:
         """Select the mask applied to every frame, or remove it."""
         if cells is None:
-            self._mask = None
+            with self._lock:
+                self._mask = None
             return
         if len(cells) != self._size[0] * self._size[1]:
             raise ValueError("Mask size does not match the stream canvas")
         image = Image.frombytes("L", self._size, cells.translate(_MASK_TABLE))
-        self._mask = Image.merge("RGB", (image, image, image))
+        mask = Image.merge("RGB", (image, image, image))
+        with self._lock:
+            self._mask = mask
 
     @property
     def clock(self) -> bool:
@@ -161,22 +188,24 @@ class SkyRenderer:
         layout: SkyLayout | None = None,
     ) -> None:
         """Enable or disable the clock overlay and optionally recolor it."""
-        if layout is not None:
-            self._layout = layout
-        if clock and self._layout is None:
-            raise ValueError("The clock requires the SKY layout")
-        self._clock = clock
-        if color is not None:
-            self._clock_color = color
+        with self._lock:
+            if layout is not None:
+                self._layout = layout
+            if clock and self._layout is None:
+                raise ValueError("The clock requires the SKY layout")
+            self._clock = clock
+            if color is not None:
+                self._clock_color = color
 
     def render(self, now: float) -> bytes:
         """Render one complete frame including mask and clock."""
-        frame = self._effect.render(now)
-        if self._mask is not None:
-            frame = ImageChops.multiply(frame, self._mask)
-        if self._clock:
-            frame = self._apply_clock(frame, dt_util.now())
-        return frame.tobytes()
+        with self._lock:
+            frame = self._effect.render(now)
+            if self._mask is not None:
+                frame = ImageChops.multiply(frame, self._mask)
+            if self._clock:
+                frame = self._apply_clock(frame, dt_util.now())
+            return frame.tobytes()
 
     def _apply_clock(self, frame: Image.Image, now: datetime) -> Image.Image:
         assert self._layout is not None
@@ -216,8 +245,8 @@ class SkyRenderer:
                 f"Cannot resolve the SKY at {self._host}: {error}"
             ) from error
         try:
-            sock.setblocking(False)
-            # Connecting only fixes the peer; nothing is resolved per frame.
+            # The socket is blocking: the render thread uses it exclusively, so
+            # nothing else can race it, and connect() only fixes the peer anyway.
             sock.connect(infos[0][4])
         except OSError as error:
             sock.close()
@@ -225,16 +254,29 @@ class SkyRenderer:
                 f"Cannot reach the SKY at {self._host}: {error}"
             ) from error
         self._socket = sock
-        self._task = self._hass.async_create_background_task(
-            self._run(sock), "lametric_hass_local sky renderer"
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(sock,),
+            name="lametric_hass_local sky renderer",
+            daemon=True,
         )
+        self._thread.start()
 
     async def async_stop(self) -> None:
         """Stop sending frames and release the socket."""
-        task, self._task = self._task, None
-        if task is not None and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            self._stop_event.set()
+            if thread.is_alive():
+                loop = asyncio.get_running_loop()
+                # join() blocks, so it must not run directly on the HA loop.
+                await loop.run_in_executor(None, thread.join, JOIN_TIMEOUT)
+                if thread.is_alive():
+                    LOGGER.error(
+                        "The SKY renderer thread did not stop within %.1f s",
+                        JOIN_TIMEOUT,
+                    )
         self._close()
 
     def _close(self) -> None:
@@ -242,16 +284,16 @@ class SkyRenderer:
             self._socket.close()
             self._socket = None
 
-    async def _run(self, sock: socket.socket) -> None:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time()
-        window_start, window_frames = loop.time(), 0
+    def _run(self, sock: socket.socket) -> None:
+        """Send frames on a dedicated thread, immune to HA loop stalls."""
+        deadline = monotonic()
+        window_start, window_frames = monotonic(), 0
         try:
             while True:
                 frame = self.render(monotonic())
                 sock.send(self._header + frame)
                 window_frames += 1
-                elapsed = loop.time() - window_start
+                elapsed = monotonic() - window_start
                 if elapsed >= STATS_WINDOW:
                     actual = window_frames / elapsed
                     LOGGER.debug("SKY renderer sends %.1f FPS", actual)
@@ -262,21 +304,21 @@ class SkyRenderer:
                             actual,
                             self.fps,
                         )
-                    window_start, window_frames = loop.time(), 0
+                    window_start, window_frames = monotonic(), 0
                 deadline += 1 / self.fps
-                delay = deadline - loop.time()
+                delay = deadline - monotonic()
                 if delay < 0:
                     # Behind schedule: drop frames instead of drifting further.
-                    deadline = loop.time()
+                    deadline = monotonic()
                     delay = 0
-                await asyncio.sleep(delay)
-        except asyncio.CancelledError:
-            raise
+                if self._stop_event.wait(delay):
+                    return
         except Exception:
             LOGGER.exception("The SKY renderer stopped unexpectedly")
             self._close()
             if self._on_stopped is not None:
-                self._on_stopped()
+                # Hop back onto the HA loop; this thread must not touch HA state.
+                self._hass.loop.call_soon_threadsafe(self._on_stopped)
 
 
 _MASK_TABLE = bytes(255 if value else 0 for value in range(256))

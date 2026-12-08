@@ -126,9 +126,12 @@ def test_gradient_rejects_bad_options() -> None:
 
 def _hass() -> MagicMock:
     hass = MagicMock()
-    hass.async_create_background_task = lambda coro, name: (
-        asyncio.get_running_loop().create_task(coro)
-    )
+    # The render thread marshals its on_stopped callback back via hass.loop;
+    # point it at the real running loop (if any) so the callback actually fires.
+    try:
+        hass.loop = asyncio.get_running_loop()
+    except RuntimeError:
+        pass
     return hass
 
 
@@ -183,7 +186,6 @@ def test_renderer_resolves_once_and_sends_complete_packets_at_the_rate() -> None
             resolve.assert_awaited_once()
             assert resolve.await_args.args[:2] == ("192.0.2.1", 1234)
             sock.connect.assert_called_once_with(("192.0.2.1", 1234))
-            sock.setblocking.assert_called_once_with(False)
             sock.close.assert_called_once()
             sock.sendto.assert_not_called()
 
@@ -333,6 +335,34 @@ def test_renderer_rejects_unusable_configuration() -> None:
         renderer.set_clock(True)
     with pytest.raises(ValueError, match="Mask size"):
         renderer.set_mask(b"\x01")
+
+
+def test_renderer_update_effect_delegates_under_lock() -> None:
+    effect = _effect()
+    renderer = _renderer(effect)
+    with patch.object(effect, "update") as update:
+        renderer.update_effect({"gradient_angle": 1.0})
+    update.assert_called_once_with({"gradient_angle": 1.0})
+
+
+def test_renderer_logs_when_the_render_thread_does_not_stop_in_time() -> None:
+    async def run() -> None:
+        sock = MagicMock()
+        renderer = _renderer(_effect(), fps=30)
+        _slow_render(renderer)
+        with (
+            _network(asyncio.get_running_loop(), sock),
+            patch.object(sky_render, "JOIN_TIMEOUT", 0.01),
+            patch("custom_components.lametric_hass_local.sky_render.LOGGER") as log,
+        ):
+            await renderer.async_start()
+            # Stop while the thread is still inside its slow first render, so
+            # join(JOIN_TIMEOUT) times out before the thread notices the event.
+            await renderer.async_stop()
+            log.error.assert_called_once()
+            await asyncio.sleep(0.2)  # let the daemon thread finish on its own
+
+    asyncio.run(run())
 
 
 def test_renderer_warns_when_it_cannot_keep_up() -> None:

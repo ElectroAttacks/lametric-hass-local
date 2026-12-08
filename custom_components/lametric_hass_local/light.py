@@ -655,7 +655,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 )
             if fps is not None:
                 renderer.fps = fps
-            renderer.effect.update(options)
+            renderer.update_effect(options)
         except ValueError as error:
             raise ServiceValidationError(str(error)) from error
 

@@ -610,7 +610,7 @@ def test_update_stream_renderer_merges_options() -> None:
             )
         )
         assert running.fps == 10
-        running.effect.update.assert_called_once_with(
+        running.update_effect.assert_called_once_with(
             {"colors": [(1, 2, 3), (4, 5, 6)]}
         )
         running.set_mask.assert_called_once_with(None)
