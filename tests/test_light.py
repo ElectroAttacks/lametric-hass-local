@@ -41,9 +41,11 @@ from custom_components.lametric_hass_local.light import (
     START_RENDERER_SCHEMA,
     LaMetricLightEntity,
     _coerce_dynamics,
+    _coerce_fading_pixels,
     _coerce_fps,
     _coerce_gradient_angle,
     _coerce_gradient_colors,
+    _coerce_motion,
     _coerce_rgb_data,
     _coerce_rgb_triplet,
     _coerce_stream_config,
@@ -51,6 +53,8 @@ from custom_components.lametric_hass_local.light import (
     async_setup_entry,
 )
 from custom_components.lametric_hass_local.sky_layout import parse_layout
+from custom_components.lametric_hass_local.sky_motion import WavesMotion
+from custom_components.lametric_hass_local.sky_render import FadingPixelsLayer
 from tests.conftest import _build_device_state
 from tests.test_sky_layout import _layout
 
@@ -463,6 +467,34 @@ def test_renderer_option_coercers_reject_bad_inputs() -> None:
     }
 
 
+def test_motion_coercer_validates_the_effect_name() -> None:
+    assert _coerce_motion(None) is None
+    assert _coerce_motion({"effect": "waves", "wave_floor": 0.5}) == (
+        "waves",
+        {"wave_floor": 0.5},
+    )
+    with pytest.raises(vol.Invalid, match="motion must be an object"):
+        _coerce_motion("waves")
+    with pytest.raises(vol.Invalid, match="motion.effect must be one of"):
+        _coerce_motion({"effect": "unknown"})
+
+
+def test_fading_pixels_coercer_fills_in_defaults() -> None:
+    assert _coerce_fading_pixels(None) is None
+    assert _coerce_fading_pixels({"fade_speed": 0.01}) == {
+        "smooth": True,
+        "pixel_fill": 1.0,
+        "fade_speed": 0.01,
+        "pixel_base": 0.05,
+    }
+    with pytest.raises(vol.Invalid, match="fading_pixels must be an object"):
+        _coerce_fading_pixels("on")
+    with pytest.raises(vol.Invalid, match="fading_pixels accepts only"):
+        _coerce_fading_pixels({"unknown": 1})
+    with pytest.raises(vol.Invalid, match="smooth must be a boolean"):
+        _coerce_fading_pixels({"smooth": "yes"})
+
+
 def test_start_stream_with_renderer_runs_and_stop_stream_stops_it() -> None:
     entity, coordinator = _stream_entity()
     with _patched_renderer() as renderer:
@@ -490,6 +522,31 @@ def test_start_stream_with_renderer_runs_and_stop_stream_stops_it() -> None:
         coordinator.device.stop_stream.assert_awaited_once()
         assert "renderer_effect" not in entity.extra_state_attributes
         assert coordinator.async_set_stream_active.await_args_list[-1] == call(False)
+
+
+def test_start_stream_builds_the_motion_and_fading_pixels_overlays() -> None:
+    entity, _ = _stream_entity()
+    with _patched_renderer() as renderer:
+        asyncio.run(
+            entity._async_start_stream(
+                _triangle_config(),
+                _renderer_options(
+                    motion=("waves", {"wave_floor": 0.5}),
+                    fading_pixels={"fade_speed": 0.01},
+                ),
+            )
+        )
+        kwargs = renderer.call_args.kwargs
+        assert isinstance(kwargs["motion"], WavesMotion)
+        assert kwargs["motion"].wave_floor == 0.5
+        assert isinstance(kwargs["fading_pixels"], FadingPixelsLayer)
+
+    entity, _ = _stream_entity()
+    with _patched_renderer() as renderer:
+        asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
+        kwargs = renderer.call_args.kwargs
+        assert kwargs["motion"] is None
+        assert kwargs["fading_pixels"] is None
 
 
 def test_renderer_ending_on_its_own_resumes_polling() -> None:
@@ -626,6 +683,40 @@ def test_update_stream_renderer_merges_options() -> None:
             asyncio.run(entity._async_update_stream_renderer(clock_color=(1, 1, 1)))
         with pytest.raises(ServiceValidationError, match="Unsupported options"):
             asyncio.run(entity._async_update_stream_renderer(transition=1.0))
+
+
+def test_update_stream_renderer_replaces_motion_and_fading_pixels() -> None:
+    entity, _ = _stream_entity()
+    with _patched_renderer() as renderer:
+        asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
+        running = renderer.return_value
+        running.running = True
+        running.clock = False
+        running.size = (6, 2)
+        running.effect.OPTIONS = frozenset({"colors", "gradient_angle"})
+
+        # Omitting both options entirely must not touch either overlay.
+        asyncio.run(entity._async_update_stream_renderer(fps=10))
+        running.set_motion.assert_not_called()
+        running.set_fading_pixels.assert_not_called()
+
+        asyncio.run(
+            entity._async_update_stream_renderer(
+                motion=("waves", {"wave_floor": 0.2}),
+                fading_pixels={"fade_speed": 0.02},
+            )
+        )
+        assert isinstance(running.set_motion.call_args.args[0], WavesMotion)
+        assert isinstance(
+            running.set_fading_pixels.call_args.args[0], FadingPixelsLayer
+        )
+
+        # An explicit None must disable rather than be mistaken for "omitted".
+        asyncio.run(
+            entity._async_update_stream_renderer(motion=None, fading_pixels=None)
+        )
+        assert running.set_motion.call_args.args[0] is None
+        assert running.set_fading_pixels.call_args.args[0] is None
 
 
 def test_update_stream_renderer_requires_running_renderer() -> None:

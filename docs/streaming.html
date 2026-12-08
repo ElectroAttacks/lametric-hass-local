@@ -271,6 +271,10 @@ cards:
                 <h3 id="fading-pixels">fading_pixels effect</h3>
                 <p>Currently the only available post-process effect. It adds a fade-in/fade-out animation on top of
                     the raw pixel content.</p>
+                <p>This is the device's own effect, applied via <code>config</code> to whatever is streamed,
+                    including manual <code>send_stream_data</code> frames. The <a href="#renderer">background
+                    renderer</a> has its own, separate <code>fading_pixels</code> option with the same parameters
+                    and defaults, computed on the client instead and combinable with any renderer effect.</p>
                 <table>
                     <thead>
                         <tr>
@@ -421,12 +425,28 @@ data:
                                 clock follows the brightness of the colors (45&#8211;100&nbsp;% white). A mask selected in the
                                 Streaming mask entity applies at start unless <code>mask</code> is given.</td>
                         </tr>
+                        <tr>
+                            <td><code>motion</code></td>
+                            <td>object or <code>null</code></td>
+                            <td>Background motion overlay, combinable with any effect. Requires <code>effect</code>
+                                (currently only <code>waves</code>: soft bands of brightness travelling along
+                                <code>gradient_angle</code>, with <code>wave_count</code>, <code>wave_seconds</code>
+                                and <code>wave_floor</code>, defaulting to 2, 4&nbsp;s and 0.65). Off by default;
+                                <code>null</code> removes it again.</td>
+                        </tr>
+                        <tr>
+                            <td><code>fading_pixels</code></td>
+                            <td>object or <code>null</code></td>
+                            <td>Fades every pixel in and out on its own, independent pace, combinable with any
+                                effect: <code>smooth</code>, <code>pixel_fill</code>, <code>fade_speed</code> and
+                                <code>pixel_base</code> (all optional, defaulting to <code>true</code>, 1, 0.005 and
+                                0.05, matching the device's own fading_pixels preset). Off by default; <code>null</code>
+                                removes it again.</td>
+                        </tr>
                     </tbody>
                 </table>
-                <p>The gradient applies independent fading pixels (smooth, pixel_fill=1, fade_speed=0.005,
-                    pixel_base=0.05). In triangle mode it renders at twice the reported width and height so
-                    individual facets can be masked. Frames exceeding the UDP datagram size limit are
-                    rejected.</p>
+                <p>In triangle mode the gradient renders at twice the reported width and height so individual
+                    facets can be masked. Frames exceeding the UDP datagram size limit are rejected.</p>
 
                 <div class="tip">
                     <strong>Polling while the device streams</strong>

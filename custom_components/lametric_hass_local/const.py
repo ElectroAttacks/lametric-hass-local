@@ -83,6 +83,8 @@ CONF_STREAM_DYNAMICS: Final = "dynamics"
 CONF_STREAM_CLOCK: Final = "clock"
 CONF_STREAM_CLOCK_COLOR: Final = "clock_color"
 CONF_STREAM_MASK: Final = "mask"
+CONF_STREAM_MOTION: Final = "motion"
+CONF_STREAM_FADING_PIXELS: Final = "fading_pixels"
 STREAM_MASK_NONE: Final = "-1"
 STREAM_STATUS_RECEIVING: Final = "receiving"
 

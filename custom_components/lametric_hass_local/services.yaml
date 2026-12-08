@@ -150,7 +150,9 @@ start_stream:
           'transition': 0.4,
           'fps': 30,
           'clock': true,
-          'mask': '1'
+          'mask': '1',
+          'motion': {'effect': 'waves', 'wave_count': 2, 'wave_seconds': 4, 'wave_floor': 0.65},
+          'fading_pixels': {'smooth': true, 'pixel_fill': 1, 'fade_speed': 0.005, 'pixel_base': 0.05}
         }"
       selector:
         object:
@@ -250,6 +252,16 @@ update_stream_renderer:
       required: false
       selector:
         text:
+    motion:
+      required: false
+      example: "{effect: waves, wave_count: 2, wave_seconds: 4, wave_floor: 0.65}"
+      selector:
+        object:
+    fading_pixels:
+      required: false
+      example: "{smooth: true, pixel_fill: 1, fade_speed: 0.005, pixel_base: 0.05}"
+      selector:
+        object:
 set_screensaver:
   target:
     entity:

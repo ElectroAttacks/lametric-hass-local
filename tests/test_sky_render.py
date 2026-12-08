@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from PIL import Image
 
 from custom_components.lametric_hass_local import sky_render
 from custom_components.lametric_hass_local.sky_dynamics import (
@@ -19,8 +20,10 @@ from custom_components.lametric_hass_local.sky_dynamics import (
 )
 from custom_components.lametric_hass_local.sky_gradient import GradientEffect
 from custom_components.lametric_hass_local.sky_layout import parse_layout
+from custom_components.lametric_hass_local.sky_motion import WavesMotion
 from custom_components.lametric_hass_local.sky_render import (
     LMSP_HEADER,
+    FadingPixelsLayer,
     SkyRenderer,
 )
 from tests.test_sky_layout import _layout
@@ -48,12 +51,14 @@ def test_gradient_samples_catmull_rom_spline() -> None:
     assert max(red) >= 100
 
 
-def test_gradient_renders_complete_frames_and_fades_over_time() -> None:
+def test_gradient_renders_complete_frames_and_is_stable_without_dynamics() -> None:
     effect = _effect(width=16, height=4)
     first = effect.render(effect.started).tobytes()
     later = effect.render(effect.started + 3).tobytes()
     assert len(first) == 16 * 4 * 3
-    assert first != later
+    # Fading pixels used to be baked in here; it is now the separate,
+    # opt-in fading_pixels overlay, so a static gradient no longer animates.
+    assert first == later
 
 
 def test_gradient_blends_linearly_and_restarts_on_change() -> None:
@@ -315,6 +320,96 @@ def test_renderer_applies_mask_before_clock() -> None:
     assert any(renderer.render(effect.started + 1)[0::3])
 
 
+def test_renderer_applies_motion_and_fading_pixels_overlays() -> None:
+    effect = _effect(width=4, height=1, colors=[(255, 0, 0), (255, 0, 0)])
+    renderer = _renderer(effect)
+
+    motion = WavesMotion(4, 1, {"wave_floor": 0.0})
+    # A quarter wave period in, the travelling band is not uniformly at full
+    # brightness, so applying it must change at least one pixel.
+    now = motion.started + motion.wave_seconds / 4
+    plain = effect.render(now).tobytes()
+    renderer.set_motion(motion)
+    assert renderer.render(now) != plain
+    renderer.set_motion(None)
+    assert renderer.render(now) == plain
+
+    fading = FadingPixelsLayer(4, 1, pixel_fill=1.0, pixel_base=0.0)
+    # Three quarters into a cycle is never the "fully lit" resting point.
+    cycle = 2 / (30 * fading._fade_speed)
+    faded_now = fading._started + cycle * 0.75
+    plain = effect.render(faded_now).tobytes()
+    renderer.set_fading_pixels(fading)
+    assert renderer.render(faded_now) != plain
+    renderer.set_fading_pixels(None)
+    assert renderer.render(faded_now) == plain
+
+
+def test_fading_pixels_cycles_between_base_and_full_brightness() -> None:
+    with patch(
+        "custom_components.lametric_hass_local.sky_render.random.randbytes",
+        side_effect=[b"\x00", b"\x00"],
+    ):
+        layer = FadingPixelsLayer(1, 1, fade_speed=0.5)
+    started = layer._started
+    base = round(255 * 0.05)
+    assert layer.level(started).tobytes() == bytes((base, base, base))
+    # travel = elapsed * 30 * fade_speed = elapsed * 15; a smooth pulse peaks
+    # at half its 2.0 period, so travel == 1 is the brightest point.
+    peak = started + 1 / 15
+    assert layer.level(peak).tobytes() == bytes((255, 255, 255))
+    # A full period (travel == 2) returns to the base, seamlessly.
+    full_cycle = started + 2 / 15
+    assert layer.level(full_cycle).tobytes() == bytes((base, base, base))
+
+
+def test_fading_pixels_excludes_all_pixels_when_pixel_fill_is_zero() -> None:
+    layer = FadingPixelsLayer(4, 4, pixel_fill=0.0, pixel_base=0.2)
+    base = round(255 * 0.2)
+    assert set(layer.level(layer._started + 100).tobytes()) == {base}
+
+
+def test_fading_pixels_includes_every_pixel_when_pixel_fill_is_one() -> None:
+    # Regression check: pixel_fill=1.0 must never exclude a pixel, even one
+    # whose random rank byte happens to be 255.
+    with patch(
+        "custom_components.lametric_hass_local.sky_render.random.randbytes",
+        side_effect=[bytes(4), b"\xff" * 4],
+    ):
+        layer = FadingPixelsLayer(2, 2, pixel_fill=1.0, pixel_base=0.0)
+    assert set(layer._included.tobytes()) == {255}
+
+
+def test_fading_pixels_rejects_out_of_range_parameters() -> None:
+    with pytest.raises(ValueError, match="pixel_fill must be finite"):
+        FadingPixelsLayer(4, 4, pixel_fill=1.5)
+    with pytest.raises(ValueError, match="fade_speed must be finite"):
+        FadingPixelsLayer(4, 4, fade_speed=-0.1)
+    with pytest.raises(ValueError, match="pixel_base must be finite"):
+        FadingPixelsLayer(4, 4, pixel_base=float("nan"))
+
+
+def test_waves_motion_darkens_the_frame_and_changes_over_time() -> None:
+    effect = WavesMotion(4, 1, {"gradient_angle": 0, "wave_floor": 0.0})
+    frame = Image.new("RGB", (4, 1), (200, 200, 200))
+    first = effect.apply(frame, effect.started).tobytes()
+    later = effect.apply(frame, effect.started + 1).tobytes()
+    assert first != later
+    assert all(value <= 200 for value in first)
+
+
+def test_waves_motion_rejects_bad_parameters() -> None:
+    effect = WavesMotion(4, 4, {})
+    with pytest.raises(ValueError, match="gradient_angle must be finite"):
+        effect.update({"gradient_angle": float("nan")})
+    with pytest.raises(ValueError, match="wave_count must be a positive"):
+        effect.update({"wave_count": 0})
+    with pytest.raises(ValueError, match="wave_seconds must be a positive"):
+        effect.update({"wave_seconds": -1})
+    with pytest.raises(ValueError, match="wave_floor must be between 0 and 1"):
+        effect.update({"wave_floor": 1.5})
+
+
 def test_renderer_rejects_unusable_configuration() -> None:
     effect = _effect()
     with pytest.raises(ValueError, match="Invalid stream session"):
@@ -343,6 +438,64 @@ def test_renderer_update_effect_delegates_under_lock() -> None:
     with patch.object(effect, "update") as update:
         renderer.update_effect({"gradient_angle": 1.0})
     update.assert_called_once_with({"gradient_angle": 1.0})
+
+
+def test_renderer_warns_about_a_single_frame_gap() -> None:
+    async def run() -> None:
+        sock = MagicMock()
+        renderer = _renderer(_effect(), fps=30)
+        render = renderer.render
+        calls = {"count": 0}
+
+        def once_slow(now: float) -> bytes:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                # One deliberate gap, far above the 3-frame-period threshold.
+                time.sleep(0.2)
+            return render(now)
+
+        renderer.render = once_slow  # type: ignore[method-assign]
+        with (
+            _network(asyncio.get_running_loop(), sock),
+            patch(
+                "custom_components.lametric_hass_local.sky_render.LOGGER.warning"
+            ) as warning,
+        ):
+            await renderer.async_start()
+            await asyncio.sleep(0.3)
+            await renderer.async_stop()
+        assert any("gap of" in call.args[0] for call in warning.call_args_list)
+
+    asyncio.run(run())
+
+
+def test_renderer_frame_gap_threshold_follows_a_changed_fps() -> None:
+    async def run() -> None:
+        sock = MagicMock()
+        # 5 FPS means a 200 ms period; a 150 ms gap must stay unreported.
+        renderer = _renderer(_effect(), fps=5)
+        render = renderer.render
+        calls = {"count": 0}
+
+        def once_slow(now: float) -> bytes:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                time.sleep(0.15)
+            return render(now)
+
+        renderer.render = once_slow  # type: ignore[method-assign]
+        with (
+            _network(asyncio.get_running_loop(), sock),
+            patch(
+                "custom_components.lametric_hass_local.sky_render.LOGGER.warning"
+            ) as warning,
+        ):
+            await renderer.async_start()
+            await asyncio.sleep(0.5)
+            await renderer.async_stop()
+        assert not any("gap of" in call.args[0] for call in warning.call_args_list)
+
+    asyncio.run(run())
 
 
 def test_renderer_logs_when_the_render_thread_does_not_stop_in_time() -> None:

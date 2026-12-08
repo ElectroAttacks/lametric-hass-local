@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import math
+import random
 import socket
 import struct
 import threading
@@ -10,7 +12,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from time import monotonic
-from typing import Any
+from typing import Any, Final
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -24,14 +26,41 @@ LMSP_HEADER = struct.Struct("<4sH16sBBBBHHHHH")
 MAX_UDP_PAYLOAD = 65507
 MAX_FPS = 30
 STATS_WINDOW = 5.0
+# Warn about a single gap once it exceeds this many frame periods, so the
+# threshold scales with a deliberately throttled fps instead of a fixed time.
+FRAME_GAP_WARNING_FACTOR = 3
 # How long async_stop waits for the render thread to notice it was asked to stop.
 JOIN_TIMEOUT = 2.0
+# Resolution of every position/brightness lookup table built for a frame.
+LUT_SIZE = 256
 
 
 def check_frame_size(width: int, height: int) -> None:
     """Reject canvases whose frame does not fit one UDP packet."""
     if width * height * 3 + LMSP_HEADER.size > MAX_UDP_PAYLOAD:
         raise ValueError("Frame exceeds the UDP size limit")
+
+
+def axis_positions(width: int, height: int, angle: float) -> bytes:
+    """Project every pixel of a canvas onto an axis, as LUT_SIZE discrete steps.
+
+    Shared by anything that samples or moves along a direction in degrees, such
+    as the gradient effect and background motion effects like waves.
+    """
+    radians = math.radians(angle)
+    dx, dy = math.cos(radians), math.sin(radians)
+    cx, cy = (width - 1) / 2, (height - 1) / 2
+    radius = abs(dx) * cx + abs(dy) * cy
+    positions = bytearray()
+    for y in range(height):
+        for x in range(width):
+            position = (
+                ((dx * (x - cx) + dy * (y - cy)) / radius + 1) / 2
+                if radius > 0
+                else 0.0
+            )
+            positions.append(round(max(0.0, min(1.0, position)) * (LUT_SIZE - 1)))
+    return bytes(positions)
 
 
 class SkyEffect(ABC):
@@ -70,6 +99,131 @@ class SkyEffect(ABC):
         """Render the frame for a monotonic timestamp as an RGB image."""
 
 
+class SkyMotion(ABC):
+    """Darken a rendered frame over time, combinable with any SkyEffect.
+
+    Mirrors the OPTIONS/configure/update shape of SkyEffect, but modulates an
+    existing frame instead of producing one, so new motion effects (the SKY's
+    own waves, breathing, sparkle, ...) can be added as additional registry
+    entries without touching SkyRenderer or any SkyEffect.
+    """
+
+    OPTIONS: frozenset[str] = frozenset()
+
+    def __init__(self, width: int, height: int, options: Mapping[str, Any]) -> None:
+        """Bind the motion effect to a canvas and apply its initial options."""
+        self.width = width
+        self.height = height
+        self._apply(options, initial=True)
+
+    def update(self, options: Mapping[str, Any]) -> None:
+        """Merge changed options into the running motion effect."""
+        self._apply(options, initial=False)
+
+    def _apply(self, options: Mapping[str, Any], *, initial: bool) -> None:
+        unknown = set(options) - self.OPTIONS
+        if unknown:
+            raise ValueError(
+                "Unsupported options for this motion effect: "
+                f"{', '.join(sorted(unknown))}"
+            )
+        self.configure(options, initial=initial)
+
+    @abstractmethod
+    def configure(self, options: Mapping[str, Any], *, initial: bool) -> None:
+        """Validate and store options; raise ValueError if they are unusable."""
+
+    @abstractmethod
+    def apply(self, frame: Image.Image, now: float) -> Image.Image:
+        """Darken the frame for a monotonic timestamp; return the result."""
+
+
+# Matches the defaults of the streaming API's own fading_pixels post-processing,
+# so enabling the overlay without further options looks like the device preset.
+FADING_PIXELS_DEFAULTS: Final[dict[str, Any]] = {
+    "smooth": True,
+    "pixel_fill": 1.0,
+    "fade_speed": 0.005,
+    "pixel_base": 0.05,
+}
+# fade_speed is a brightness change per render cycle at this reference rate,
+# not the renderer's actual fps, again matching the streaming API.
+FADING_PIXELS_REFERENCE_RATE = 30.0
+
+
+def _validate_fraction(value: float, name: str) -> float:
+    """Validate a 0..1 fraction parameter, as the streaming API requires."""
+    if not math.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(f"{name} must be finite and between 0 and 1")
+    return value
+
+
+def _pulse(phase: float, *, smooth: bool) -> float:
+    """Return a 0..1 pulse for a 0..1 phase: a triangle wave or a sawtooth."""
+    return (1.0 - abs(2.0 * phase - 1.0)) if smooth else (1.0 - phase)
+
+
+class FadingPixelsLayer:
+    """Fade every pixel of the canvas in and out on its own, independent pace.
+
+    Reimplements the streaming API's device-side fading_pixels post-processing
+    on the client, so it can be combined with any effect and tuned without a
+    round trip through the device's own, more limited post-processing config.
+    """
+
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        *,
+        smooth: bool = True,
+        pixel_fill: float = 1.0,
+        fade_speed: float = 0.005,
+        pixel_base: float = 0.05,
+    ) -> None:
+        """Validate the parameters and assign every pixel its own random phase."""
+        self._smooth = bool(smooth)
+        self._pixel_fill = _validate_fraction(float(pixel_fill), "pixel_fill")
+        self._fade_speed = _validate_fraction(float(fade_speed), "fade_speed")
+        self._pixel_base = _validate_fraction(float(pixel_base), "pixel_base")
+        self._size = (width, height)
+        self._started = monotonic()
+        pixels = width * height
+        # Every pixel fades at its own phase, so they never move in step.
+        self._offsets = random.randbytes(pixels)
+        # A second, independent draw decides which pixels fade at all.
+        ranks = random.randbytes(pixels)
+        # *256, not *255: a fill of 1.0 must include every byte value 0..255.
+        threshold = round(self._pixel_fill * 256)
+        include_table = bytes(255 if value < threshold else 0 for value in range(256))
+        self._included = Image.frombytes(
+            "L", self._size, ranks.translate(include_table)
+        )
+        base = Image.new("L", self._size, round(self._pixel_base * 255))
+        self._base = Image.merge("RGB", (base, base, base))
+
+    def level(self, now: float) -> Image.Image:
+        """Return this instant's per-pixel brightness as an RGB multiplier."""
+        travel = (now - self._started) * FADING_PIXELS_REFERENCE_RATE * self._fade_speed
+        period = 2.0 if self._smooth else 1.0
+        table = bytes(
+            round(
+                255
+                * (
+                    self._pixel_base
+                    + (1 - self._pixel_base)
+                    * _pulse(
+                        (offset / 255 + travel / period) % 1.0, smooth=self._smooth
+                    )
+                )
+            )
+            for offset in range(256)
+        )
+        oscillating = Image.frombytes("L", self._size, self._offsets.translate(table))
+        oscillating = Image.merge("RGB", (oscillating, oscillating, oscillating))
+        return Image.composite(oscillating, self._base, self._included)
+
+
 class SkyRenderer:
     """Send frames of one effect over UDP with a fixed deadline-based cadence."""
 
@@ -88,6 +242,8 @@ class SkyRenderer:
         clock: bool = False,
         clock_color: tuple[int, int, int] | None = None,
         mask: bytes | None = None,
+        motion: SkyMotion | None = None,
+        fading_pixels: FadingPixelsLayer | None = None,
         on_stopped: Callable[[], None] | None = None,
     ) -> None:
         """Prepare the packet header and overlays; call async_start to run."""
@@ -126,6 +282,10 @@ class SkyRenderer:
         self._clock_alpha: Image.Image | None = None
         self._mask: Image.Image | None = None
         self.set_mask(mask)
+        self._motion: SkyMotion | None = None
+        self.set_motion(motion)
+        self._fading: FadingPixelsLayer | None = None
+        self.set_fading_pixels(fading_pixels)
         self._on_stopped = on_stopped
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -171,6 +331,16 @@ class SkyRenderer:
         with self._lock:
             self._mask = mask
 
+    def set_motion(self, motion: SkyMotion | None) -> None:
+        """Replace the background motion overlay, or remove it."""
+        with self._lock:
+            self._motion = motion
+
+    def set_fading_pixels(self, layer: FadingPixelsLayer | None) -> None:
+        """Replace the fading-pixels overlay, or remove it."""
+        with self._lock:
+            self._fading = layer
+
     @property
     def clock(self) -> bool:
         """Return whether the clock overlay is enabled."""
@@ -198,11 +368,15 @@ class SkyRenderer:
                 self._clock_color = color
 
     def render(self, now: float) -> bytes:
-        """Render one complete frame including mask and clock."""
+        """Render one complete frame including overlays, in back-to-front order."""
         with self._lock:
             frame = self._effect.render(now)
             if self._mask is not None:
                 frame = ImageChops.multiply(frame, self._mask)
+            if self._motion is not None:
+                frame = self._motion.apply(frame, now)
+            if self._fading is not None:
+                frame = ImageChops.multiply(frame, self._fading.level(now))
             if self._clock:
                 frame = self._apply_clock(frame, dt_util.now())
             return frame.tobytes()
@@ -288,24 +462,42 @@ class SkyRenderer:
         """Send frames on a dedicated thread, immune to HA loop stalls."""
         deadline = monotonic()
         window_start, window_frames = monotonic(), 0
+        last_sent = monotonic()
         try:
             while True:
                 frame = self.render(monotonic())
                 sock.send(self._header + frame)
+                now = monotonic()
+
+                # Read once: fps can change mid-iteration via the setter, and
+                # the gap check, window stats and deadline must agree on it.
+                fps = self.fps
+                expected_period = 1 / fps
+                gap = now - last_sent
+                if gap > expected_period * FRAME_GAP_WARNING_FACTOR:
+                    LOGGER.warning(
+                        "SKY renderer gap of %.2f s before this frame "
+                        "(%.1f frame periods at %d FPS)",
+                        gap,
+                        gap / expected_period,
+                        fps,
+                    )
+                last_sent = now
+
                 window_frames += 1
-                elapsed = monotonic() - window_start
+                elapsed = now - window_start
                 if elapsed >= STATS_WINDOW:
                     actual = window_frames / elapsed
                     LOGGER.debug("SKY renderer sends %.1f FPS", actual)
-                    if actual < self.fps * 0.8:
+                    if actual < fps * 0.8:
                         LOGGER.warning(
                             "SKY renderer reaches only %.1f of %d FPS; "
                             "Home Assistant or the network cannot keep up",
                             actual,
-                            self.fps,
+                            fps,
                         )
-                    window_start, window_frames = monotonic(), 0
-                deadline += 1 / self.fps
+                    window_start, window_frames = now, 0
+                deadline += 1 / fps
                 delay = deadline - monotonic()
                 if delay < 0:
                     # Behind schedule: drop frames instead of drifting further.

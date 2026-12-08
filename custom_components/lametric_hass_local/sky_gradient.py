@@ -1,21 +1,17 @@
-"""Gradient effect with independently fading pixels for the SKY renderer."""
+"""Gradient effect for the SKY renderer."""
 
 from __future__ import annotations
 
 import math
-import random
 from collections.abc import Mapping, Sequence
 from time import monotonic
 from typing import Any
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 from .sky_dynamics import Dynamics, scene_colors
-from .sky_render import SkyEffect
+from .sky_render import LUT_SIZE, SkyEffect, axis_positions
 
-LUT_SIZE = 256
-FADE_BASE = 0.05
-FADE_SPEED = 0.005 * 30 / 2  # phase cycles per second, as in the device preset
 SETTLE_THRESHOLD = 0.01
 DEFAULT_TRANSITION = 0.4
 # Dimmed lights are shown brighter because the device's pixels look darker.
@@ -24,11 +20,6 @@ LIFT_FLOOR = 0.45
 # The clock follows the brightness of the lights, a little brighter, never below this.
 FOREGROUND_GAIN = 1.45
 FOREGROUND_FLOOR = 0.45
-
-_FADE_LEVELS = bytes(
-    round(255 * (FADE_BASE + (1 - FADE_BASE) * (1 - abs(2 * step / 256 - 1))))
-    for step in range(256)
-)
 
 Color = tuple[float, float, float]
 
@@ -95,7 +86,7 @@ def _spline(colors: Sequence[Color], position: float) -> Color:
 
 
 class GradientEffect(SkyEffect):
-    """Render a smooth gradient whose pixels fade independently."""
+    """Render a smooth gradient blended between color stops along an angle."""
 
     OPTIONS = frozenset(
         {"colors", "gradient_angle", "transition", "lift_brightness", "dynamics"}
@@ -119,7 +110,6 @@ class GradientEffect(SkyEffect):
             self._dynamics_began = self.started
             self._began = self.started
             self._scale = 1.0
-            self._offsets = random.randbytes(self.width * self.height)
         if "transition" in options:
             transition = float(options["transition"])
             if not math.isfinite(transition) or transition < 0:
@@ -167,23 +157,7 @@ class GradientEffect(SkyEffect):
                 raise ValueError("Gradient angle must be finite")
             if angle != self._angle:
                 self._angle = angle
-                self._indices = self._build_indices(angle)
-
-    def _build_indices(self, angle: float) -> bytes:
-        radians = math.radians(angle)
-        dx, dy = math.cos(radians), math.sin(radians)
-        cx, cy = (self.width - 1) / 2, (self.height - 1) / 2
-        radius = abs(dx) * cx + abs(dy) * cy
-        indices = bytearray()
-        for y in range(self.height):
-            for x in range(self.width):
-                position = (
-                    ((dx * (x - cx) + dy * (y - cy)) / radius + 1) / 2
-                    if radius > 0
-                    else 0.0
-                )
-                indices.append(round(max(0.0, min(1.0, position)) * (LUT_SIZE - 1)))
-        return bytes(indices)
+                self._indices = axis_positions(self.width, self.height, angle)
 
     def _target(self, now: float) -> list[Color]:
         """Return the colors the blend is heading to at this moment."""
@@ -233,18 +207,13 @@ class GradientEffect(SkyEffect):
         return table(0), table(1), table(2)
 
     def render(self, now: float) -> Image.Image:
-        """Render the gradient multiplied by the per-pixel fading level."""
+        """Render the gradient for this instant as a complete RGB frame."""
         self._blend(now)
         if self._tables is None:
             self._tables = self._build_tables()
         size = (self.width, self.height)
-        shift = int(max(0.0, now - self.started) * FADE_SPEED * 256) % 256
-        levels = _FADE_LEVELS[shift:] + _FADE_LEVELS[:shift]
-        fade = Image.frombytes("L", size, self._offsets.translate(levels))
         planes = [
-            ImageChops.multiply(
-                Image.frombytes("L", size, self._indices.translate(table)), fade
-            )
+            Image.frombytes("L", size, self._indices.translate(table))
             for table in self._tables
         ]
         return Image.merge("RGB", planes)

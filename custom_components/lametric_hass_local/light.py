@@ -37,10 +37,12 @@ from .const import (
     CONF_STREAM_CONFIG,
     CONF_STREAM_DYNAMICS,
     CONF_STREAM_EFFECT,
+    CONF_STREAM_FADING_PIXELS,
     CONF_STREAM_FPS,
     CONF_STREAM_GRADIENT_ANGLE,
     CONF_STREAM_LIFT_BRIGHTNESS,
     CONF_STREAM_MASK,
+    CONF_STREAM_MOTION,
     CONF_STREAM_RENDERER,
     CONF_STREAM_RGB_DATA,
     CONF_STREAM_SESSION_ID,
@@ -63,10 +65,23 @@ from .entity import LaMetricEntity, async_cleanup_stale_entities
 from .helpers import lametric_api_exception_handler
 from .sky_gradient import GradientEffect
 from .sky_layout import render_clock
-from .sky_render import MAX_FPS, SkyEffect, SkyRenderer, check_frame_size
+from .sky_motion import WavesMotion
+from .sky_render import (
+    FADING_PIXELS_DEFAULTS,
+    MAX_FPS,
+    FadingPixelsLayer,
+    SkyEffect,
+    SkyMotion,
+    SkyRenderer,
+    check_frame_size,
+)
 
 BRIGHTNESS_SCALE = (1, 100)
 EFFECTS: dict[str, type[SkyEffect]] = {"gradient": GradientEffect}
+MOTION_EFFECTS: dict[str, type[SkyMotion]] = {"waves": WavesMotion}
+# Sentinel distinguishing "not provided" from an explicit None (disable) for
+# options where both are meaningful, such as motion and fading_pixels.
+_OMITTED: Any = object()
 
 
 LIGHTS = [
@@ -226,12 +241,68 @@ def _coerce_dynamics(value: object) -> dict[str, Any] | None:
     }
 
 
+def _coerce_motion(value: object) -> tuple[str, dict[str, Any]] | None:
+    """Validate a background motion effect spec; None disables it."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise vol.Invalid("motion must be an object")
+    data = dict(cast(Mapping[str, Any], value))
+    name = data.pop("effect", None)
+    if name not in MOTION_EFFECTS:
+        raise vol.Invalid(
+            f"motion.effect must be one of {', '.join(sorted(MOTION_EFFECTS))}"
+        )
+    return cast(str, name), data
+
+
+FADING_PIXELS_KEYS = frozenset(FADING_PIXELS_DEFAULTS)
+
+
+def _coerce_fading_pixels(value: object) -> dict[str, Any] | None:
+    """Validate fading-pixels overlay parameters; None disables it."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise vol.Invalid("fading_pixels must be an object")
+    data = cast(Mapping[str, Any], value)
+    if set(data) - FADING_PIXELS_KEYS:
+        raise vol.Invalid(
+            f"fading_pixels accepts only {', '.join(sorted(FADING_PIXELS_KEYS))}"
+        )
+    merged = {**FADING_PIXELS_DEFAULTS, **data}
+    if not isinstance(merged["smooth"], bool):
+        raise vol.Invalid("smooth must be a boolean")
+    return merged
+
+
+def _build_motion(
+    width: int, height: int, spec: tuple[str, dict[str, Any]] | None
+) -> SkyMotion | None:
+    """Construct the requested motion effect, or None if it is disabled."""
+    if spec is None:
+        return None
+    name, options = spec
+    return MOTION_EFFECTS[name](width, height, options)
+
+
+def _build_fading_pixels(
+    width: int, height: int, spec: dict[str, Any] | None
+) -> FadingPixelsLayer | None:
+    """Construct the fading-pixels overlay, or None if it is disabled."""
+    if spec is None:
+        return None
+    return FadingPixelsLayer(width, height, **spec)
+
+
 # Options shared by the renderer of start_stream and update_stream_renderer.
 RENDERER_OPTIONS: dict[Any, Any] = {
     vol.Optional(CONF_STREAM_FPS): _coerce_fps,
     vol.Optional(CONF_STREAM_CLOCK): bool,
     vol.Optional(CONF_STREAM_CLOCK_COLOR): _coerce_rgb_triplet,
     vol.Optional(CONF_STREAM_MASK): str,
+    vol.Optional(CONF_STREAM_MOTION): _coerce_motion,
+    vol.Optional(CONF_STREAM_FADING_PIXELS): _coerce_fading_pixels,
     vol.Optional(CONF_STREAM_COLORS): _coerce_gradient_colors,
     vol.Optional(CONF_STREAM_GRADIENT_ANGLE): _coerce_gradient_angle,
     vol.Optional(CONF_STREAM_TRANSITION): _coerce_transition,
@@ -520,11 +591,15 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             raise ServiceValidationError("clock_color requires clock to be enabled")
         mask = options.pop(CONF_STREAM_MASK, None)
         fps = options.pop(CONF_STREAM_FPS, MAX_FPS)
+        motion_spec = options.pop(CONF_STREAM_MOTION, None)
+        fading_spec = options.pop(CONF_STREAM_FADING_PIXELS, None)
         effect_name = options.pop(CONF_STREAM_EFFECT)
         width, height = self._canvas_size(render_mode)
         try:
             check_frame_size(width, height)
             effect = EFFECTS[effect_name](width, height, options)
+            motion = _build_motion(width, height, motion_spec)
+            fading_pixels = _build_fading_pixels(width, height, fading_spec)
         except ValueError as error:
             raise ServiceValidationError(str(error)) from error
         layout = await self.coordinator.async_get_sky_layout() if clock else None
@@ -539,6 +614,8 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             "clock_color": clock_color,
             "layout": layout,
             "mask": cells,
+            "motion": motion,
+            "fading_pixels": fading_pixels,
         }
 
     async def _start_renderer(self, session_id: str, prepared: dict[str, Any]) -> None:
@@ -632,6 +709,8 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
         clock_color = options.pop(CONF_STREAM_CLOCK_COLOR, None)
         mask = options.pop(CONF_STREAM_MASK, None)
         fps = options.pop(CONF_STREAM_FPS, None)
+        motion_spec = options.pop(CONF_STREAM_MOTION, _OMITTED)
+        fading_spec = options.pop(CONF_STREAM_FADING_PIXELS, _OMITTED)
         if clock_color is not None and not (renderer.clock if clock is None else clock):
             raise ServiceValidationError("clock_color requires clock to be enabled")
         if unsupported := set(options) - renderer.effect.OPTIONS:
@@ -646,6 +725,7 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             if mask is not None
             else None
         )
+        width, height = renderer.size
         try:
             if mask is not None:
                 renderer.set_mask(cells)
@@ -655,6 +735,12 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
                 )
             if fps is not None:
                 renderer.fps = fps
+            if motion_spec is not _OMITTED:
+                renderer.set_motion(_build_motion(width, height, motion_spec))
+            if fading_spec is not _OMITTED:
+                renderer.set_fading_pixels(
+                    _build_fading_pixels(width, height, fading_spec)
+                )
             renderer.update_effect(options)
         except ValueError as error:
             raise ServiceValidationError(str(error)) from error
