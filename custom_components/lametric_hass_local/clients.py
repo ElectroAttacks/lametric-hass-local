@@ -85,7 +85,8 @@ class StreamingPrivateDevice(LaMetricPrivateDevice):
         json: Any = None,
         authorised: bool = True,
     ) -> JSONValue:
-        if method == hdrs.METH_GET:
+        # Unauthorised reads are the login challenge of an explicit pairing.
+        if method == hdrs.METH_GET and authorised:
             require_idle(self.is_streaming())
         if not authorised:
             return await super()._request(method, path, json=json, authorised=False)

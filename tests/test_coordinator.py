@@ -1034,6 +1034,23 @@ def test_private_client_offers_pairing_when_credentials_are_rejected(
     failed.assert_called_once()
 
 
+def test_private_client_allows_login_challenge_reads_during_streams() -> None:
+    from lametric import LaMetricPrivateDevice
+
+    private = StreamingPrivateDevice(
+        host="192.0.2.1", key="key", session=MagicMock(), is_streaming=lambda: True
+    )
+
+    with patch.object(
+        LaMetricPrivateDevice,
+        "_request",
+        new_callable=AsyncMock,
+        return_value={"state": "in-progress"},
+    ) as request:
+        assert asyncio.run(private.login_state("uuid")) == "in-progress"
+    request.assert_awaited_once()
+
+
 def test_private_client_does_not_retry_other_errors_or_login_requests() -> None:
     session = MagicMock()
     session.request = AsyncMock(

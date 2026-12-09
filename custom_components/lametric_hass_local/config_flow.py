@@ -20,6 +20,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_API_KEY, CONF_HOST, CONF_MAC
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
@@ -543,7 +544,7 @@ class LaMetricOptionsFlowHandler(OptionsFlow):
 
         try:
             state = self._pair_task.result()
-        except LaMetricApiError:
+        except LaMetricApiError, HomeAssistantError:
             return self.async_show_progress_done(next_step_id="pair_failed")
 
         if state != "resolved":
