@@ -15,6 +15,7 @@ from lametric import (
     LaMetricApiError,
     LaMetricAuthenticationError,
     LaMetricConnectionError,
+    LaMetricPrivateApiError,
 )
 from lametric.device_states import DeviceState
 
@@ -119,9 +120,13 @@ class _FakePrivateDevice:
     async def get_text_animations(self) -> list[dict[str, Any]]:
         return [{"scroll_type": "scroll", "title": "Scroll"}]
 
+    async def async_with_credentials(self, operation):
+        return await operation(self)
+
 
 def _make_coordinator(
-    device: _FakeDevice, private_device: _FakePrivateDevice | None = None
+    device: _FakeDevice,
+    private_device: _FakePrivateDevice | StreamingPrivateDevice | None = None,
 ) -> LaMetricCoordinator:
     """Create a coordinator instance backed by fake device clients."""
     hass = MagicMock()
@@ -186,11 +191,12 @@ def test_coordinator_init_falls_back_to_api_key_for_private_device() -> None:
     call_kwargs = mock_private_device.call_args.kwargs
     assert call_kwargs["host"] == "10.0.0.1"
     assert call_kwargs["key"] == "secret-key"
-    assert call_kwargs["password"] == ""
+    assert call_kwargs["paired_key"] is None
+    assert call_kwargs["paired_password"] == ""
 
 
 def test_coordinator_init_uses_paired_private_credentials() -> None:
-    """Private device should use stored pairing credentials when present."""
+    """Private device should try the device key before paired credentials."""
     from custom_components.lametric_hass_local.const import (
         CONF_PRIVATE_KEY,
         CONF_PRIVATE_PASSWORD,
@@ -217,8 +223,9 @@ def test_coordinator_init_uses_paired_private_credentials() -> None:
         LaMetricCoordinator(hass, config_entry)
 
     call_kwargs = mock_private_device.call_args.kwargs
-    assert call_kwargs["key"] == "paired-key"
-    assert call_kwargs["password"] == "paired-password"
+    assert call_kwargs["key"] == "secret-key"
+    assert call_kwargs["paired_key"] == "paired-key"
+    assert call_kwargs["paired_password"] == "paired-password"
 
 
 def test_update_data_returns_device_state(device_state: DeviceState) -> None:
@@ -1021,6 +1028,239 @@ def test_clients_block_uncached_gets_during_streams(endpoint: str) -> None:
         asyncio.run(coro)
     session.request.assert_not_called()
     session.get.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+def test_private_client_tries_device_key_before_paired_credentials(method: str) -> None:
+    """Only requests rejected by the device key are retried with the paired login."""
+    session = MagicMock()
+    accepted = MagicMock(status=200, text=AsyncMock(return_value='{"ok": true}'))
+    rejected = MagicMock(status=401)
+    session.request = AsyncMock(side_effect=[accepted, rejected, accepted])
+    failed = MagicMock()
+    private = StreamingPrivateDevice(
+        host="192.0.2.1",
+        key="device-key",
+        paired_key="paired-key",
+        paired_password="paired-password",
+        session=session,
+        on_auth_failed=failed,
+    )
+
+    async def run() -> None:
+        assert await private._request(method, "/open") == {"ok": True}
+        assert await private._request(method, "/restricted") == {"ok": True}
+
+    asyncio.run(run())
+    cookies = [
+        call.kwargs["headers"]["Cookie"] for call in session.request.await_args_list
+    ]
+    assert cookies == [
+        "no-auth-challenge=1; authorization=device-key:",
+        "no-auth-challenge=1; authorization=device-key:",
+        "no-auth-challenge=1; authorization=paired-key:paired-password",
+    ]
+    failed.assert_not_called()
+
+
+@pytest.mark.parametrize("paired_key", [None, "paired-key"])
+def test_private_client_offers_pairing_when_credentials_are_rejected(
+    paired_key: str | None,
+) -> None:
+    session = MagicMock()
+    session.request = AsyncMock(return_value=MagicMock(status=403))
+    failed = MagicMock()
+    private = StreamingPrivateDevice(
+        host="192.0.2.1",
+        key="device-key",
+        paired_key=paired_key,
+        session=session,
+        on_auth_failed=failed,
+    )
+
+    with pytest.raises(LaMetricPrivateApiError) as error:
+        asyncio.run(private.get_layout())
+    assert error.value.status == 403
+    assert session.request.await_count == (2 if paired_key else 1)
+    failed.assert_called_once()
+
+
+def test_private_client_does_not_retry_other_errors_or_login_requests() -> None:
+    session = MagicMock()
+    session.request = AsyncMock(
+        side_effect=[
+            MagicMock(status=500, text=AsyncMock(return_value="error")),
+            MagicMock(status=401),
+        ]
+    )
+    failed = MagicMock()
+    private = StreamingPrivateDevice(
+        host="192.0.2.1",
+        key="device-key",
+        paired_key="paired-key",
+        session=session,
+        on_auth_failed=failed,
+    )
+
+    async def run() -> None:
+        with pytest.raises(LaMetricPrivateApiError) as error:
+            await private.get_layout()
+        assert error.value.status == 500
+        with pytest.raises(LaMetricPrivateApiError) as error:
+            await private._request("POST", "/login", authorised=False)
+        assert error.value.status == 401
+
+    asyncio.run(run())
+    assert session.request.await_count == 2
+    assert "Cookie" not in session.request.await_args_list[1].kwargs["headers"]
+    failed.assert_not_called()
+
+
+def test_private_client_does_not_retry_get_after_stream_starts() -> None:
+    streaming = False
+    session = MagicMock()
+
+    async def reject(*args, **kwargs):
+        nonlocal streaming
+        streaming = True
+        return MagicMock(status=401)
+
+    session.request = AsyncMock(side_effect=reject)
+    private = StreamingPrivateDevice(
+        host="192.0.2.1",
+        key="device-key",
+        paired_key="paired-key",
+        session=session,
+        is_streaming=lambda: streaming,
+    )
+    with pytest.raises(HomeAssistantError, match="stop the stream"):
+        asyncio.run(private.get_layout())
+    assert session.request.await_count == 1
+
+
+def test_private_client_download_retries_with_paired_credentials() -> None:
+    session = MagicMock()
+    denied, accepted = MagicMock(status=401), MagicMock(status=200)
+
+    async def chunks(_size):
+        yield b"resource"
+
+    accepted.content.iter_chunked = chunks
+    contexts = []
+    for response in (denied, accepted):
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response)
+        context.__aexit__ = AsyncMock(return_value=None)
+        contexts.append(context)
+    session.get.side_effect = contexts
+    private = StreamingPrivateDevice(
+        host="192.0.2.1",
+        key="device-key",
+        paired_key="paired-key",
+        session=session,
+    )
+    assert asyncio.run(private.download("http://192.0.2.1/resource")) == b"resource"
+    cookies = [call.kwargs["headers"]["Cookie"] for call in session.get.call_args_list]
+    assert cookies == [
+        "no-auth-challenge=1; authorization=device-key:",
+        "no-auth-challenge=1; authorization=paired-key:",
+    ]
+
+
+def test_private_auth_failure_raises_repair(device_state: DeviceState) -> None:
+    coordinator = _make_coordinator(_FakeDevice(state=device_state))
+    with patch.object(coordinator, "_async_set_issue") as issue:
+        coordinator._async_private_auth_failed()
+    assert coordinator.private_auth_failed is True
+    issue.assert_called_once_with(
+        "private_api_not_paired", translation_key="private_api_not_paired"
+    )
+
+
+def test_private_client_keeps_credentials_separate_for_concurrent_requests() -> None:
+    session = MagicMock()
+    calls = []
+
+    async def request(method, url, *, json, headers):
+        cookie = headers["Cookie"]
+        calls.append((url, cookie))
+        await asyncio.sleep(0)
+        if url.endswith("/restricted") and "device-key:" in cookie:
+            return MagicMock(status=401)
+        return MagicMock(status=200, text=AsyncMock(return_value="{}"))
+
+    session.request = AsyncMock(side_effect=request)
+    private = StreamingPrivateDevice(
+        host="192.0.2.1", key="device-key", paired_key="paired-key", session=session
+    )
+
+    async def run() -> None:
+        await asyncio.gather(
+            private._request("GET", "/restricted"), private._request("GET", "/open")
+        )
+
+    asyncio.run(run())
+    assert (
+        "http://192.0.2.1/open",
+        "no-auth-challenge=1; authorization=device-key:",
+    ) in calls
+    assert (
+        "http://192.0.2.1/restricted",
+        "no-auth-challenge=1; authorization=paired-key:",
+    ) in calls
+
+
+def test_mask_download_retries_authentication_without_following_redirects(
+    device_state: DeviceState,
+) -> None:
+    session = MagicMock()
+    private = StreamingPrivateDevice(
+        host="192.0.2.1",
+        key="device-key",
+        paired_key="paired-key",
+        paired_password="password",
+        session=session,
+    )
+    coordinator = _make_coordinator(_FakeDevice(state=device_state), private)
+
+    async def chunks(_size):
+        yield b"<svg/>"
+
+    responses = [MagicMock(status=401), MagicMock(status=200)]
+    responses[1].content.iter_chunked = chunks
+    contexts = []
+    for response in responses:
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response)
+        context.__aexit__ = AsyncMock(return_value=None)
+        contexts.append(context)
+    session.get.side_effect = contexts
+    with (
+        patch.object(
+            private,
+            "get_panel_masks",
+            new_callable=AsyncMock,
+            return_value=[
+                {
+                    "id": "1",
+                    "name": "Mask",
+                    "image": "/api/v1/resources/panel-masks/res/images/a.svg",
+                }
+            ],
+        ),
+        patch(
+            "custom_components.lametric_hass_local.coordinator.async_get_clientsession",
+            return_value=session,
+        ),
+    ):
+        assert asyncio.run(coordinator.async_get_sky_mask_image("1")) == b"<svg/>"
+
+    calls = session.get.call_args_list
+    assert [call.kwargs["headers"]["Cookie"] for call in calls] == [
+        "no-auth-challenge=1; authorization=device-key:",
+        "no-auth-challenge=1; authorization=paired-key:password",
+    ]
+    assert all(call.kwargs["allow_redirects"] is False for call in calls)
 
 
 @pytest.mark.parametrize("resource", ["layout", "catalog", "image"])

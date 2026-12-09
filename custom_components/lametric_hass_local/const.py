@@ -52,9 +52,8 @@ ISSUE_INVALID_API_KEY: Final = "invalid_api_key"
 ISSUE_HOST_UNREACHABLE: Final = "host_unreachable"
 
 # Config entry data keys for the Private API (/api/v1) login, obtained via the
-# pairing step in the options flow. Falls back to the device API key
-# (CONF_API_KEY) with an empty password when not set, which some private
-# endpoints accept directly.
+# pairing step in the options flow. Used when an endpoint rejects the device
+# API key (CONF_API_KEY) with an empty password.
 CONF_PRIVATE_KEY: Final = "private_key"
 CONF_PRIVATE_PASSWORD: Final = "private_password"
 

@@ -98,7 +98,8 @@
                     optional pixel-grid content rectangle. Coordinates start at the upper left, with x increasing
                     right and y increasing down. RGB frames are row-major.</p>
                 <p>Call <code>lametric_hass_local.get_sky_masks</code> to obtain the device's available
-                    <code>masks</code> as ID and name pairs. The private API must be paired and reachable.
+                    <code>masks</code> as ID and name pairs. The private API must be reachable; if it rejects
+                    the device API key for these resources, pair the private API.
                     Mask artwork is loaded from the local SKY on demand, not bundled with the integration.
                     Layouts and masks are cached temporarily and refreshed after five minutes.</p>
                 <p>The <strong>SKY layout preview</strong> image entity shows the layout and the selected

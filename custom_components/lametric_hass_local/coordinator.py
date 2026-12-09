@@ -22,7 +22,11 @@ from lametric import (
     LaMetricApiError,
     LaMetricAuthenticationError,
     LaMetricConnectionError,
+    LaMetricPrivateApiAuthError,
     StreamState,
+)
+from lametric import (
+    LaMetricPrivateDevice as BasePrivateDevice,
 )
 
 from .clients import StreamingDevice as LaMetricDevice
@@ -36,6 +40,7 @@ from .const import (
     HOST_UNREACHABLE_ISSUE_THRESHOLD,
     ISSUE_HOST_UNREACHABLE,
     ISSUE_INVALID_API_KEY,
+    ISSUE_PRIVATE_API_NOT_PAIRED,
     LOGGER,
     PRIVATE_API_REFRESH_INTERVAL,
     STREAM_MASK_NONE,
@@ -101,16 +106,15 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             session=async_get_clientsession(hass),
             is_streaming=lambda: self.streaming,
         )
-        # The Private API accepts the device API key directly (empty password)
-        # until the pairing step in the options flow stores dedicated
-        # credentials obtained through the device's own login challenge.
+        self.private_auth_failed = False
         self.private_device = LaMetricPrivateDevice(
             host=config_entry.data[CONF_HOST],
-            key=config_entry.data.get(CONF_PRIVATE_KEY)
-            or config_entry.data[CONF_API_KEY],
-            password=config_entry.data.get(CONF_PRIVATE_PASSWORD, ""),
+            key=config_entry.data[CONF_API_KEY],
+            paired_key=config_entry.data.get(CONF_PRIVATE_KEY),
+            paired_password=config_entry.data.get(CONF_PRIVATE_PASSWORD, ""),
             session=async_get_clientsession(hass),
             is_streaming=lambda: self.streaming,
+            on_auth_failed=self._async_private_auth_failed,
         )
         self.stream_state = None
         self.apps = {}
@@ -363,15 +367,21 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         revision = self.mask_catalog_revision
         # Do not follow redirects: the private API cookie must stay on this device.
         session = async_get_clientsession(self.hass)
-        try:
+
+        async def download(client: BasePrivateDevice) -> bytes:
+            require_idle(self.streaming)
             async with (
-                asyncio.timeout(self.private_device.request_timeout),
+                asyncio.timeout(client.request_timeout),
                 session.get(
-                    f"http://{self.private_device.host}{path}",
-                    headers=self.private_device._headers(True),
+                    f"http://{client.host}{path}",
+                    headers=client._headers(True),
                     allow_redirects=False,
                 ) as response,
             ):
+                if response.status in (401, 403):
+                    raise LaMetricPrivateApiAuthError(
+                        "Device rejected the private API credentials", response.status
+                    )
                 if response.status != 200:
                     raise HomeAssistantError("Failed to download SKY mask")
                 body = bytearray()
@@ -379,9 +389,16 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
                     body.extend(chunk)
                     if len(body) > 512 * 1024:
                         raise HomeAssistantError("SKY mask exceeds the size limit")
-        except (aiohttp.ClientError, TimeoutError) as error:
+                return bytes(body)
+
+        try:
+            image = await self.private_device.async_with_credentials(download)
+        except (
+            aiohttp.ClientError,
+            TimeoutError,
+            LaMetricPrivateApiAuthError,
+        ) as error:
             raise HomeAssistantError("Failed to download SKY mask") from error
-        image = bytes(body)
         if revision != self.mask_catalog_revision:
             return await self.async_get_sky_mask_image(identifier)
         self._mask_images[identifier] = image
@@ -441,6 +458,16 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             translation_key=translation_key,
             config_entry_id=self.config_entry.entry_id,
             data={"entry_id": self.config_entry.entry_id},
+        )
+
+    def _async_private_auth_failed(self) -> None:
+        """Offer pairing again when neither set of credentials is accepted."""
+        state = getattr(self, "data", None)
+        if state is not None and state.model == DeviceModels.LEGACY_TIME:
+            return
+        self.private_auth_failed = True
+        self._async_set_issue(
+            ISSUE_PRIVATE_API_NOT_PAIRED, translation_key="private_api_not_paired"
         )
 
     def _async_delete_issue(self, issue_type: str) -> None:
