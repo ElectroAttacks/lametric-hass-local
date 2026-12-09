@@ -44,20 +44,14 @@ from .const import (
     LOGGER,
     PRIVATE_API_REFRESH_INTERVAL,
     STREAM_MASK_NONE,
+    STREAM_STATUS_RECEIVING,
+    STREAMING_UPDATE_INTERVAL,
     UPDATE_INTERVAL,
 )
 from .sky_layout import SkyLayout, parse_layout
 from .sky_mask import rasterize_mask
 
 type LaMetricConfigEntry = ConfigEntry[LaMetricCoordinator]
-
-# Remember device state so an active stream can always serve cached data.
-STATE_CACHE_KEY = f"{DOMAIN}_state_cache"
-
-
-def forget_cached_state(hass: HomeAssistant, entry_id: str) -> None:
-    """Drop the remembered device state of a removed entry."""
-    hass.data.get(STATE_CACHE_KEY, {}).pop(entry_id, None)
 
 
 def sky_mask_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, str | None]]:
@@ -99,7 +93,6 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
     def __init__(self, hass: HomeAssistant, config_entry: LaMetricConfigEntry) -> None:
         """Set up the LaMetric device client and coordinator."""
-        self.stream_active = False
         self.device = LaMetricDevice(
             host=config_entry.data[CONF_HOST],
             api_key=config_entry.data[CONF_API_KEY],
@@ -145,8 +138,11 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
     @property
     def streaming(self) -> bool:
-        """Return the local stream flag, without querying the device."""
-        return self.stream_active
+        """Return whether the last stream status read says the device is receiving."""
+        return (
+            self.stream_state is not None
+            and self.stream_state.status == STREAM_STATUS_RECEIVING
+        )
 
     async def _async_update_data(self) -> DeviceState:
         """Fetch the latest device state from the local API.
@@ -155,19 +151,23 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         can prompt the user to re-enter credentials. Maps other API errors to
         UpdateFailed so the coordinator can retry on the next poll interval.
 
-        During a local stream all reads, including stream status, stay cached.
+        While the device receives a stream the poll is throttled and limited to
+        the device state and stream status; a failed read, as from a device busy
+        with frames, keeps the last data instead of failing the update.
         """
-        if self.streaming:
-            if self.data is not None:
-                return self.data
-            if (cached := self._cached_state) is not None:
-                return cached
-            raise UpdateFailed("Device state is unavailable during an active stream")
-
         started = monotonic()
-        device_state = await self._async_fetch_device_state()
+        try:
+            device_state = await self._async_fetch_device_state()
+        except UpdateFailed as error:
+            if self.streaming and self.data is not None:
+                LOGGER.debug(
+                    "Keeping the last state of %s while it streams: %s",
+                    self.device.host,
+                    error,
+                )
+                return self.data
+            raise
         LOGGER.debug("Polled %s in %.2f s", self.device.host, monotonic() - started)
-        self._cache_state(device_state)
         await self._async_refresh_stream_state(device_state)
         if self.streaming:
             return device_state
@@ -177,45 +177,31 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
         return device_state
 
-    @property
-    def _cached_state(self) -> DeviceState | None:
-        """Return the remembered state, but only for a device that can stream."""
-        state = self.hass.data.get(STATE_CACHE_KEY, {}).get(self.config_entry.entry_id)
-        return state if state is not None and state.model == DeviceModels.SKY else None
-
-    def _cache_state(self, state: DeviceState) -> None:
-        self.hass.data.setdefault(STATE_CACHE_KEY, {})[self.config_entry.entry_id] = (
-            state
+    def _set_stream_state(self, state: StreamState | None) -> None:
+        """Store the stream state and poll slowly for as long as it is receiving."""
+        self.stream_state = state
+        self.update_interval = (
+            STREAMING_UPDATE_INTERVAL if self.streaming else UPDATE_INTERVAL
         )
 
-    async def async_set_stream_active(self, active: bool) -> None:
-        """Mark a stream started or ended independently of device status.
-
-        Entities stay available when this switches on: a poll that failed while
-        the stream started must not keep them unavailable until the next check.
-        Switching off resumes normal polling immediately.
-        """
-        if active == self.stream_active:
-            return
-        self.stream_active = active
-        if active:
-            self.device.cached_stream_state = self.stream_state
-            if not self.last_update_success and self.data is not None:
-                self.async_set_updated_data(self.data)
-            return
-        self.device.cached_stream_state = None
-        await self.async_request_refresh()
-
     async def async_refresh_stream_state(self) -> None:
-        """Refresh the stream state without failing; keep the old one on errors."""
-        if self.streaming:
-            return
+        """Read the stream status now; keep the old state on errors.
+
+        Used around stream start and stop, so that the status, the poll cadence
+        and the blocked reads follow the device without waiting for the next poll.
+        """
+        was_streaming = self.streaming
         try:
-            self.stream_state = await self.device.stream_state
+            self._set_stream_state(await self.device.stream_state)
         except (LaMetricApiError, TimeoutError, aiohttp.ClientError) as error:
             LOGGER.debug(
                 "Failed to refresh stream state for %s: %s", self.device.host, error
             )
+            return
+        if was_streaming and not self.streaming:
+            await self.async_request_refresh()
+        else:
+            self.async_update_listeners()
 
     async def async_get_sky_layout(self) -> SkyLayout:
         """Return a recent validated layout, fetching it on demand."""
@@ -424,13 +410,15 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             raise ConfigEntryAuthFailed from error
 
         except LaMetricConnectionError as error:
-            self._consecutive_connection_failures += 1
-            threshold = HOST_UNREACHABLE_ISSUE_THRESHOLD
+            # A device busy with a stream may time out; that is not unreachable.
+            if not self.streaming:
+                self._consecutive_connection_failures += 1
+                threshold = HOST_UNREACHABLE_ISSUE_THRESHOLD
 
-            if self._consecutive_connection_failures >= threshold:
-                self._async_set_issue(
-                    ISSUE_HOST_UNREACHABLE, translation_key="host_unreachable"
-                )
+                if self._consecutive_connection_failures >= threshold:
+                    self._async_set_issue(
+                        ISSUE_HOST_UNREACHABLE, translation_key="host_unreachable"
+                    )
 
             raise UpdateFailed(
                 f"Failed to connect to LaMetric device at {self.device.host}"
@@ -504,29 +492,35 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             )
 
     async def _async_refresh_stream_state(self, device_state: DeviceState) -> None:
-        """Refresh SKY stream state without failing the primary coordinator poll."""
-        if self.streaming:
-            return
+        """Refresh SKY stream state without failing the primary coordinator poll.
+
+        A failed read keeps a receiving state, because a busy streaming device
+        may not answer, and clears any other state.
+        """
         if device_state.model != DeviceModels.SKY:
-            self.stream_state = None
+            self._set_stream_state(None)
             return
 
         try:
-            self.stream_state = await self.device.stream_state
+            self._set_stream_state(await self.device.stream_state)
         except LaMetricAuthenticationError:
-            self.stream_state = None
+            self._clear_unless_streaming()
             LOGGER.debug(
                 "Skipping stream state refresh for %s because authentication "
                 "failed outside the primary state poll",
                 self.device.host,
             )
         except LaMetricApiError as error:
-            self.stream_state = None
+            self._clear_unless_streaming()
             LOGGER.debug(
                 "Failed to refresh stream state for %s: %s",
                 self.device.host,
                 error,
             )
+
+    def _clear_unless_streaming(self) -> None:
+        if not self.streaming:
+            self._set_stream_state(None)
 
     async def _async_refresh_private_data_if_needed(
         self, device_state: DeviceState

@@ -128,8 +128,8 @@ cards:
             <section id="light-attributes">
                 <h2>Light entity stream attributes</h2>
                 <p>The <a href="entities.html#light">Light entity</a> exposes stream status and canvas
-                    dimensions as extra state attributes. During a local stream the status follows the
-                    integration's active flag and the dimensions remain cached:</p>
+                    dimensions as extra state attributes. The status is read from the device's stream
+                    endpoint, so it also reflects streams started outside Home Assistant:</p>
 
                 <table>
                     <thead>
@@ -451,16 +451,18 @@ data:
 
                 <div class="tip">
                     <strong>Polling while the device streams</strong>
-                    While the device receives a stream, its HTTP API is too slow to answer in time. The
-                    integration therefore blocks all GET requests, including stream status, from
-                    <code>start_stream</code> until <code>stop_stream</code> or a render/send failure.
-                    This applies with and without a background renderer. Stream metadata, layout and
-                    masks are served from cache; uncached reads fail explicitly and require stopping the
-                    stream first. Load needed layout and mask data before starting. Display values such as
-                    brightness are refreshed after the stream ends. A failed frame terminates the renderer
-                    instead of retrying. UDP cannot detect every frame rejected or lost at the device.
-                    External streams are not detected by the local flag. Removing or reloading the
-                    integration stops its active stream.
+                    While the device reports the stream status <code>receiving</code>, its HTTP API is
+                    busy with frames. The integration then polls only every 120&nbsp;seconds (instead of
+                    30) and limits each poll to the device state and the stream status, which also
+                    detects streams started outside Home Assistant and their end. A poll that fails
+                    meanwhile keeps the last known state instead of making entities unavailable. All
+                    other GET requests are blocked; layout and masks are served from cache, and uncached
+                    reads fail explicitly and require stopping the stream first. Load needed layout and
+                    mask data before starting. The stream status is also read right after
+                    <code>start_stream</code> and <code>stop_stream</code> or a render/send failure.
+                    A failed frame terminates the renderer instead of retrying. UDP cannot detect every
+                    frame rejected or lost at the device. Removing or reloading the integration stops
+                    its active stream.
                 </div>
 
                 <h3>Example: renderer with live updates</h3>
@@ -492,14 +494,14 @@ data:
             <section id="send-frames">
                 <h2>send_stream_data</h2>
 
-                <p>Sends one RGB888 frame to an active LMSP stream session using cached stream metadata.
+                <p>Sends one RGB888 frame to an active LMSP stream session using the stream metadata read before the start.
                     Supply the <code>session_id</code> and the pixel data; no HTTP read is performed
-                    during a stream started by this integration.</p>
+                    per frame.</p>
 
                 <div class="note">
                     <strong>Frame transport</strong>
                     Frames are sent as UDP datagrams. Masks and clock overlays use cached layout and mask
-                    data. A render or send error ends the local stream and resumes polling.
+                    data. A render or send error ends the local stream.
                 </div>
 
                 <h3>Fields</h3>

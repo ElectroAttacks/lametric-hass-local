@@ -17,7 +17,6 @@ from .const import DOMAIN, ISSUE_PRIVATE_API_NOT_PAIRED, PLATFORMS
 from .coordinator import (
     LaMetricConfigEntry,
     LaMetricCoordinator,
-    forget_cached_state,
     sky_mask_store,
 )
 from .services import async_setup_services
@@ -114,5 +113,4 @@ async def async_remove_entry(
     hass: HomeAssistant, config_entry: LaMetricConfigEntry
 ) -> None:
     """Remove only this entry's saved streaming mask selection."""
-    forget_cached_state(hass, config_entry.entry_id)
     await sky_mask_store(hass, config_entry.entry_id).async_remove()

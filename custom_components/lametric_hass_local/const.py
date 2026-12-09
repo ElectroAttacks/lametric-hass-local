@@ -26,6 +26,10 @@ PLATFORMS = [
 # How often the coordinator polls the device local API.
 UPDATE_INTERVAL = timedelta(seconds=30)
 
+# Slower cadence while the device receives a stream: its state and stream status
+# are still read, but rarely, because the device is busy handling frames.
+STREAMING_UPDATE_INTERVAL = timedelta(seconds=120)
+
 # How often installed apps should be refreshed from the device API.
 APPS_REFRESH_INTERVAL = timedelta(minutes=3)
 

@@ -1,4 +1,4 @@
-"""Device clients that never issue GET requests during a local stream."""
+"""Device clients that only issue status GET requests during a local stream."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -10,11 +10,13 @@ from lametric import (
     LaMetricDevice,
     LaMetricPrivateApiError,
     LaMetricPrivateDevice,
-    StreamState,
 )
 from lametric.private_api import JSONValue
 
 _T = TypeVar("_T")
+
+# The only device reads a stream tolerates: device state and stream status.
+STREAM_SAFE_URIS = frozenset({"/api/v2/device", "/api/v2/device/stream"})
 
 
 def require_idle(streaming: bool) -> None:
@@ -27,24 +29,14 @@ def require_idle(streaming: bool) -> None:
 
 @dataclass
 class StreamingDevice(LaMetricDevice):
-    """Use cached stream metadata and block all other GET requests."""
+    """Allow only the status reads of a throttled poll during a local stream."""
 
     is_streaming: Callable[[], bool] = lambda: False
-    cached_stream_state: StreamState | None = None
 
     async def _request(self, uri: str, method: str, data: dict[str, Any] | None) -> Any:
-        if method == hdrs.METH_GET:
+        if method == hdrs.METH_GET and uri not in STREAM_SAFE_URIS:
             require_idle(self.is_streaming())
         return await super()._request(uri, method, data)
-
-    @property
-    async def stream_state(self) -> StreamState:
-        """Serve the metadata fetched before start, including the library's read."""
-        if self.is_streaming():
-            if self.cached_stream_state is None:
-                raise HomeAssistantError("Stream canvas information is unavailable")
-            return self.cached_stream_state
-        return await super().stream_state
 
 
 @dataclass

@@ -68,9 +68,7 @@ def _build_sky_coordinator() -> MagicMock:
     coordinator.data = _build_device_state(model=DeviceModels.SKY)
     coordinator.stream_state = MagicMock()
     coordinator.streaming = False
-    coordinator.stream_active = False
     coordinator.device.stop_stream = AsyncMock()
-    coordinator.async_set_stream_active = AsyncMock()
     coordinator.async_refresh_stream_state = AsyncMock()
     coordinator.selected_mask_id = None
     coordinator.last_update_success = True
@@ -388,7 +386,7 @@ def test_start_stream_returns_session_id_without_polling() -> None:
     assert result == {"success": True, "session_id": "session-123"}
     coordinator.device.start_stream.assert_awaited_once_with(stream_config=config)
     coordinator.async_request_refresh.assert_not_awaited()
-    coordinator.async_set_stream_active.assert_awaited_once_with(True)
+    coordinator.async_refresh_stream_state.assert_awaited_once_with()
     coordinator.async_update_listeners.assert_called_once()
 
 
@@ -511,17 +509,17 @@ def test_start_stream_with_renderer_runs_and_stop_stream_stops_it() -> None:
         attributes = entity.extra_state_attributes
         assert attributes["renderer_effect"] == "gradient"
         assert not [key for key in attributes if "fps" in key]
-        coordinator.async_set_stream_active.assert_awaited_once_with(True)
-        # Polling is paused before the stream starts and no poll runs after it.
-        assert coordinator.method_calls[0] == call.async_set_stream_active(True)
+        # The stream status is read once the renderer runs; no full poll is forced.
+        coordinator.async_refresh_stream_state.assert_awaited_once_with()
         coordinator.async_request_refresh.assert_not_awaited()
+        coordinator.async_refresh_stream_state.reset_mock()
 
         renderer.return_value.async_stop = AsyncMock()
         asyncio.run(entity._async_stop_stream())
         renderer.return_value.async_stop.assert_awaited_once()
         coordinator.device.stop_stream.assert_awaited_once()
         assert "renderer_effect" not in entity.extra_state_attributes
-        assert coordinator.async_set_stream_active.await_args_list[-1] == call(False)
+        coordinator.async_refresh_stream_state.assert_awaited_once_with()
 
 
 def test_start_stream_builds_the_motion_and_fading_pixels_overlays() -> None:
@@ -561,7 +559,7 @@ def test_renderer_ending_on_its_own_resumes_polling() -> None:
     assert entity._renderer is None
     assert len(created) == 1
     asyncio.run(created[0])
-    assert coordinator.async_set_stream_active.await_args_list[-1] == call(False)
+    assert coordinator.async_refresh_stream_state.await_count == 2
 
 
 def test_removing_the_entity_leaves_the_device_idle() -> None:
@@ -600,7 +598,6 @@ def test_removing_the_entity_stops_the_renderer_and_unpauses_polling() -> None:
         ):
             asyncio.run(entity.async_will_remove_from_hass())
         renderer.return_value.async_stop.assert_awaited_once()
-    assert coordinator.stream_active is False
 
 
 def test_start_stream_with_renderer_loads_selected_mask_and_clock() -> None:
@@ -738,10 +735,7 @@ def test_unreachable_device_stops_the_stream_again() -> None:
     coordinator.device.stop_stream.assert_awaited_once()
     assert entity._stream_session_id is None
     assert entity._renderer is None
-    assert coordinator.async_set_stream_active.await_args_list == [
-        call(True),
-        call(False),
-    ]
+    coordinator.async_refresh_stream_state.assert_awaited_once_with()
 
 
 def test_failed_renderer_start_stops_the_stream() -> None:
@@ -801,7 +795,7 @@ def test_stop_stream_calls_device_and_refreshes() -> None:
     asyncio.run(entity._async_stop_stream())
 
     coordinator.device.stop_stream.assert_awaited_once_with()
-    coordinator.async_set_stream_active.assert_awaited_once_with(False)
+    coordinator.async_refresh_stream_state.assert_awaited_once_with()
     coordinator.async_update_listeners.assert_called_once()
 
 
@@ -1005,29 +999,26 @@ def test_send_stream_data_uses_custom_api_error_message() -> None:
         asyncio.run(entity._async_send_stream_data("session-123", bytes([1, 2, 3])))
 
     coordinator.device.stop_stream.assert_awaited_once()
-    coordinator.async_set_stream_active.assert_awaited_once_with(False)
+    coordinator.async_refresh_stream_state.assert_awaited_once_with()
 
 
-def test_restarting_a_renderer_never_resumes_polling_in_between() -> None:
+def test_restarting_a_renderer_reads_the_stream_status_after_each_start() -> None:
     entity, coordinator = _stream_entity()
     with _patched_renderer() as renderer:
         renderer.return_value.async_stop = AsyncMock()
         asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
         asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
     renderer.return_value.async_stop.assert_awaited_once()
-    assert coordinator.async_set_stream_active.await_args_list == [
-        call(True),
-        call(True),
-    ]
+    assert coordinator.async_refresh_stream_state.await_count == 2
 
 
-def test_replacing_renderer_with_manual_stream_keeps_polling_paused() -> None:
+def test_replacing_renderer_with_manual_stream_does_not_force_a_poll() -> None:
     entity, coordinator = _stream_entity()
     with _patched_renderer() as renderer:
         renderer.return_value.async_stop = AsyncMock()
         asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
         asyncio.run(entity._async_start_stream(_triangle_config()))
-    assert coordinator.async_set_stream_active.await_args_list[-1] == call(True)
+    assert coordinator.async_refresh_stream_state.await_count == 2
     coordinator.async_request_refresh.assert_not_awaited()
 
 
@@ -1038,7 +1029,7 @@ def test_failed_explicit_stop_still_ends_the_local_stream() -> None:
     with pytest.raises(HomeAssistantError, match="while stopping"):
         asyncio.run(entity._async_stop_stream())
     assert entity._stream_session_id is None
-    assert coordinator.async_set_stream_active.await_args_list[-1] == call(False)
+    assert coordinator.async_refresh_stream_state.await_count == 2
 
 
 def test_rejected_frame_ends_the_stream_and_reports_validation_error() -> None:
@@ -1051,28 +1042,24 @@ def test_rejected_frame_ends_the_stream_and_reports_validation_error() -> None:
         asyncio.run(entity._async_send_stream_data("ab" * 16, bytes(3)))
     coordinator.device.stop_stream.assert_awaited_once()
     assert entity._stream_session_id is None
-    assert coordinator.async_set_stream_active.await_args_list[-1] == call(False)
+    assert coordinator.async_refresh_stream_state.await_count == 2
 
 
-def test_failing_start_stream_resumes_polling() -> None:
+def test_failing_start_stream_does_not_read_the_stream_status() -> None:
     entity, coordinator = _stream_entity()
     coordinator.device.start_stream = AsyncMock(
         side_effect=LaMetricConnectionError("offline")
     )
     with _patched_renderer(), pytest.raises(HomeAssistantError):
         asyncio.run(entity._async_start_stream(_triangle_config(), _renderer_options()))
-    assert coordinator.async_set_stream_active.await_args_list == [
-        call(True),
-        call(False),
-    ]
+    coordinator.async_refresh_stream_state.assert_not_awaited()
     coordinator.device.start_stream = AsyncMock(return_value=None)
-    coordinator.async_set_stream_active.reset_mock()
     with _patched_renderer():
         result = asyncio.run(
             entity._async_start_stream(_triangle_config(), _renderer_options())
         )
     assert result["success"] is False
-    assert coordinator.async_set_stream_active.await_args_list[-1] == call(False)
+    coordinator.async_refresh_stream_state.assert_not_awaited()
 
 
 def test_renderer_that_cannot_render_fails_the_start_with_a_message() -> None:
@@ -1087,4 +1074,4 @@ def test_renderer_that_cannot_render_fails_the_start_with_a_message() -> None:
             )
     assert entity._renderer is None
     coordinator.device.stop_stream.assert_awaited_once()
-    assert coordinator.async_set_stream_active.await_args_list[-1] == call(False)
+    coordinator.async_refresh_stream_state.assert_awaited_once_with()
