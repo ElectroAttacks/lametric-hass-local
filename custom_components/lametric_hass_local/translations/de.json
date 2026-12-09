@@ -32,7 +32,7 @@
         "abort": {
             "cannot_connect": "Verbindung zum Ger\u00e4t fehlgeschlagen.",
             "not_supported": "Die undokumentierte Private API kann bei diesem Ger\u00e4temodell nicht gekoppelt werden, da ihr Login ein unbekanntes Passwort erfordert.",
-            "pair_failed": "Der Login wurde nicht best\u00e4tigt, ist abgelaufen oder wurde am Ger\u00e4t abgebrochen."
+            "pair_failed": "Der Login wurde abgelehnt, nicht best\u00e4tigt, ist abgelaufen oder wurde am Ger\u00e4t abgebrochen. Pr\u00fcfe das Ger\u00e4tepasswort oder die angezeigte Farbe und starte die Kopplung erneut."
         },
         "progress": {
             "pair_wait": "Warte auf Best\u00e4tigung des Logins am Ger\u00e4t\u2026"
@@ -44,17 +44,20 @@
                     "pair": "Private API (erneut) koppeln"
                 }
             },
+            "pair": {
+                "description": "Bei unterst\u00fctzten SKY-Ger\u00e4ten kannst du statt der Farbauswahl ein Passwort verwenden. \u00d6ffne in der LaMetric-App oder im Webportal des Ger\u00e4ts **Device Web Portal**, \u00e4ndere **Sign in with** von **Challenge** auf **Password**, vergib ein sicheres Passwort und speichere. W\u00e4hle danach **Senden**, um die Kopplung zu starten. Du kannst auch weiterhin die Farb-Challenge verwenden."
+            },
             "pair_color": {
                 "data": {
                     "color": "Am Ger\u00e4t angezeigte Farbe"
                 },
-                "description": "W\u00e4hle die Farbe aus, die aktuell auf dem Display des Ger\u00e4ts angezeigt wird, um zu best\u00e4tigen, dass du physischen Zugriff darauf hast."
+                "description": "W\u00e4hle die Farbe aus, die aktuell auf dem Display des Ger\u00e4ts angezeigt wird. Die Anmeldung kann ablaufen und eine erneute Kopplung erfordern. Um stattdessen ein Passwort zu verwenden, \u00e4ndere in der LaMetric-App oder im Webportal **Device Web Portal \u2192 Sign in with** auf **Password** und starte die Kopplung erneut."
             },
             "pair_password": {
                 "data": {
                     "password": "Ger\u00e4tepasswort"
                 },
-                "description": "Gib das Passwort ein, das im Login-Bildschirm des Web-Portals des Ger\u00e4ts angezeigt wird."
+                "description": "Gib das Ger\u00e4tepasswort ein, das du unter **Device Web Portal \u2192 Sign in with \u2192 Password** vergeben hast. Das ist nicht der API-Schl\u00fcssel des Ger\u00e4ts."
             }
         }
     },
@@ -65,13 +68,13 @@
                 "step": {
                     "confirm": {
                         "title": "Undokumentierte Private API koppeln",
-                        "description": "Die meisten Entit\u00e4ten funktionieren allein mit dem API-Schl\u00fcssel des Ger\u00e4ts, aber einige Einstellungen (automatische Updates, Sprache, Region, Text-Scroll-Animation) ben\u00f6tigen einen eigenen Login. W\u00e4hle **Senden**, um die Kopplung zu starten, und best\u00e4tige sie anschlie\u00dfend am Ger\u00e4t (Knopfdruck, Ger\u00e4tepasswort oder Auswahl der angezeigten Farbe)."
+                        "description": "Einige Einstellungen ben\u00f6tigen einen eigenen Login, wenn der API-Schl\u00fcssel des Ger\u00e4ts abgelehnt wird. Kopple die Private API erneut oder zum ersten Mal und best\u00e4tige die Anmeldung am Ger\u00e4t (Knopfdruck, Ger\u00e4tepasswort oder Auswahl der angezeigten Farbe)."
                     }
                 },
                 "abort": {
                     "cannot_connect": "Das Ger\u00e4t konnte zum Starten der Kopplung nicht erreicht werden. Pr\u00fcfe, ob es online ist, und versuche es erneut.",
                     "not_supported": "Die undokumentierte Private API kann bei diesem Ger\u00e4temodell nicht gekoppelt werden, da ihr Login ein unbekanntes Passwort erfordert.",
-                    "pairing_started": "Kopplung gestartet. Folge den Anweisungen am Ger\u00e4t."
+                    "pairing_started": "Kopplung gestartet. Folge den Anweisungen, um fortzufahren."
                 }
             }
         },

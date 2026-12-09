@@ -32,7 +32,7 @@
         "abort": {
             "cannot_connect": "Failed to connect to the device.",
             "not_supported": "The undocumented Private API cannot be paired on this device model, because its login requires a password that is not known.",
-            "pair_failed": "The login was not confirmed, expired, or was canceled on the device."
+            "pair_failed": "The login was rejected, was not confirmed, expired, or was canceled on the device. Check the device password or displayed color and start pairing again."
         },
         "progress": {
             "pair_wait": "Waiting for the login to be confirmed on the device\u2026"
@@ -44,17 +44,20 @@
                     "pair": "(Re-)pair the Private API"
                 }
             },
+            "pair": {
+                "description": "On supported SKY devices, you can use a password instead of selecting a color each time. In the LaMetric app or the device's web portal, open **Device Web Portal**, change **Sign in with** from **Challenge** to **Password**, set a strong password and save. Then select **Submit** to start pairing. You can also keep the color challenge."
+            },
             "pair_color": {
                 "data": {
                     "color": "Color shown on the device"
                 },
-                "description": "Pick the color currently shown on the device's display to confirm you have physical access to it."
+                "description": "Pick the color currently shown on the device's display. The login may expire and require pairing again. To use a password instead, change **Device Web Portal \u2192 Sign in with** to **Password** in the LaMetric app or web portal, then restart pairing."
             },
             "pair_password": {
                 "data": {
                     "password": "Device password"
                 },
-                "description": "Enter the password shown on the device's own web portal login screen."
+                "description": "Enter the device password you set under **Device Web Portal \u2192 Sign in with \u2192 Password**. This is not the device API key."
             }
         }
     },
@@ -65,13 +68,13 @@
                 "step": {
                     "confirm": {
                         "title": "Pair the undocumented Private API",
-                        "description": "Most entities work with the device's own API key alone, but a few settings (automatic updates, language, region, text scroll animation) need a dedicated login. Select **Submit** to start pairing, then confirm it on the device (button press, device password, or picking the color it shows)."
+                        "description": "Some settings need a dedicated login when the device API key is rejected. Pair or re-pair the Private API, then confirm it on the device (button press, device password, or picking the color it shows)."
                     }
                 },
                 "abort": {
                     "cannot_connect": "The device could not be reached to start pairing. Check that it is online and try again.",
                     "not_supported": "The undocumented Private API cannot be paired on this device model, because its login requires a password that is not known.",
-                    "pairing_started": "Pairing started. Follow the instructions shown on the device."
+                    "pairing_started": "Pairing started. Follow the instructions to continue."
                 }
             }
         },

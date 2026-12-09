@@ -45,6 +45,7 @@ from lametric import (
     LaMetricApiError,
     LaMetricConnectionError,
     LaMetricDevice,
+    LaMetricPrivateApiAuthError,
     LoginChallenge,
     Notification,
     NotificationData,
@@ -390,7 +391,7 @@ class LaMetricOptionsFlowHandler(OptionsFlow):
     admin and the LaMetric app use: the user presses the device's button,
     enters its password, or picks the color currently shown on its display.
     The result (a key/password pair) is stored on the config entry and used
-    instead of the device API key for all Private API requests.
+    when the device API key is rejected by a Private API endpoint.
     """
 
     _challenge: LoginChallenge | None = None
@@ -415,7 +416,9 @@ class LaMetricOptionsFlowHandler(OptionsFlow):
         if self._coordinator.data.model == DeviceModels.LEGACY_TIME:
             return self.async_abort(reason="not_supported")
 
-        if not self.config_entry.data.get(CONF_PRIVATE_KEY):
+        if (user_input and user_input.get("pair")) or not self.config_entry.data.get(
+            CONF_PRIVATE_KEY
+        ):
             return await self.async_step_pair()
 
         return self.async_show_menu(step_id="init", menu_options=["pair", "forget"])
@@ -437,7 +440,10 @@ class LaMetricOptionsFlowHandler(OptionsFlow):
     async def async_step_pair(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Request a login challenge and branch on how it must be answered."""
+        """Explain the login options before requesting a device challenge."""
+
+        if user_input is None:
+            return self.async_show_form(step_id="pair", data_schema=vol.Schema({}))
 
         coordinator = self._coordinator
 
@@ -466,6 +472,8 @@ class LaMetricOptionsFlowHandler(OptionsFlow):
                 await coordinator.private_device.answer_login(
                     self._challenge.uuid, {"password": user_input["password"]}
                 )
+            except LaMetricPrivateApiAuthError:
+                return self.async_abort(reason="pair_failed")
             except LaMetricApiError:
                 return self.async_abort(reason="cannot_connect")
 

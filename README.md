@@ -34,6 +34,23 @@ If discovery already found the device, only the API key is required.
 The API key is available in the LaMetric mobile app under Device -> Settings -> Wi-Fi,
 or in the developer portal at https://developer.lametric.com/user/devices.
 
+### Private API pairing
+
+Some settings require a separate Private API login. In the integration's
+**Configure** menu, select **Pair the Private API** and follow the device's
+challenge. For password-based pairing on supported SKY devices, first sign in
+to the LaMetric app or the device's local web portal. Open **Device Web
+Portal**, change **Sign in with** from **Challenge** to **Password**, set a
+strong, unique password and save. Enter that device password when Home
+Assistant asks for it; it is not the device API key.
+
+The integration tries the API key first and uses the paired credentials if an
+endpoint rejects it. If both are rejected, Home Assistant offers pairing again
+under **Settings → System → Repairs**. A color-based login reportedly
+required pairing again after about eight hours; the exact lifetime is not verified.
+Using a password avoids another color selection when re-pairing, but does not
+guarantee permanent access or automatically renew expired credentials.
+
 ## Documentation
 
 Full documentation — including configuration, entities, services, pixel streaming, and contributing — is available at

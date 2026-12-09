@@ -214,18 +214,43 @@
 
                 <ul>
                     <li>Press the physical button on the device, or</li>
-                    <li>Enter the device's own password (shown on its web portal login screen), or</li>
+                    <li>Enter the device password you configured in its web portal, or</li>
                     <li>Pick the color currently shown on the device's display from a short list of options.</li>
                 </ul>
 
-                <p>The resulting credentials are stored on the config entry and used automatically afterwards.
+                <p>For password-based pairing on a supported SKY, open the LaMetric app or sign in to the local
+                    web portal at <code>http://&lt;device-ip&gt;/</code> using the current challenge. In the
+                    device settings, open <strong>Device Web Portal</strong>, change <strong>Sign in with</strong>
+                    from <strong>Challenge</strong> to <strong>Password</strong>, set a strong, unique password
+                    and save. Then start pairing in Home Assistant and enter that password when prompted. The
+                    device password is separate from the API key; setting it changes how the web portal is
+                    accessed.</p>
+
+                <p>The resulting credentials are stored on the config entry. Each private API request first tries
+                    the device API key and, if it is rejected, retries with the paired credentials. If both are
+                    rejected, a repair prompts you to pair again. The device password is used to answer the
+                    challenge; the integration stores the credentials returned by the device, not the entered
+                    password separately. Setting a password does not guarantee permanent access: the lifetime
+                    of those credentials depends on the device.
                     If a Private API entity becomes unavailable (for example, because the device's web interface
                     on port 80 is blocked on your network), it stays unavailable rather than failing the whole
                     integration - re-run pairing from the same menu to recover.</p>
 
-                <p>Until a device is paired, <strong>Settings &#8594; System &#8594; Repairs</strong> shows an
-                    ignorable reminder with a <em>Fix</em> button that jumps straight into the same pairing dialog
-                    - a reusable way to pair a device after the fact, without hunting for the Configure menu.</p>
+                <p>A color challenge must be answered before it expires. A color-based login has also reportedly
+                    required pairing again after about eight hours; its exact credential lifetime has not been
+                    verified. A password avoids having to select a color when
+                    pairing again, but the integration does not automatically renew expired credentials: if
+                    pairing is needed again, start the repair and enter the device password.</p>
+
+                <p>The device decides which challenge and endpoints are available. On a tested SKY, the API key
+                    could read the layout, masks and some widget settings, while automatic updates and the app
+                    status list required the credentials obtained through password pairing. Other models or
+                    firmware versions may behave differently. The local web portal and private API use unencrypted
+                    HTTP; only use them on a trusted network.</p>
+
+                <p>When the device rejects both available credentials,
+                    <strong>Settings &#8594; System &#8594; Repairs</strong> offers a <em>Fix</em> button
+                    that opens the pairing dialog.</p>
 
                 <div class="note">
                     <strong>Legacy LaMetric TIME (model "LM&nbsp;&hellip;")</strong>
@@ -249,8 +274,8 @@
                     resolves it:</p>
 
                 <ul>
-                    <li><strong>Pair the undocumented Private API</strong> - informational and safely ignorable;
-                        see <a href="#private-api">Private API pairing</a> above.</li>
+                    <li><strong>Pair the undocumented Private API</strong> - raised when the available private API
+                        credentials are rejected; see <a href="#private-api">Private API pairing</a> above.</li>
                     <li><strong>LaMetric device rejected the API key</strong> - raised together with the usual
                         re-authentication prompt on the integration card; fixing it re-opens that same
                         re-authentication flow.</li>

@@ -49,7 +49,9 @@ def test_private_api_not_paired_hands_off_to_options_flow() -> None:
 
     result = cast(dict[str, Any], asyncio.run(flow.async_step_confirm({})))
 
-    flow.hass.config_entries.options.async_init.assert_awaited_once_with("entry-42")
+    flow.hass.config_entries.options.async_init.assert_awaited_once_with(
+        "entry-42", data={"pair": True}
+    )
     assert result["type"].value == "abort"
     assert result["reason"] == "pairing_started"
     assert result["next_flow"] == (FlowType.OPTIONS_FLOW, "options-flow-1")

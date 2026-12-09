@@ -86,7 +86,9 @@ class PrivateApiNotPairedRepairFlow(_HandoffRepairFlow):
 
     async def _async_start_target_flow(self) -> tuple[FlowType, Mapping[str, Any]]:
         """Start the options flow, which jumps straight into pairing."""
-        result = await self.hass.config_entries.options.async_init(self._entry_id)
+        result = await self.hass.config_entries.options.async_init(
+            self._entry_id, data={"pair": True}
+        )
         return FlowType.OPTIONS_FLOW, result
 
 

@@ -682,25 +682,18 @@ def test_async_get_options_flow_returns_handler() -> None:
     assert isinstance(options_flow, LaMetricOptionsFlowHandler)
 
 
-def test_options_init_starts_pairing_when_not_paired() -> None:
-    """When unpaired, the init step jumps straight into pairing."""
-    from lametric import LoginChallenge
-
+def test_options_init_explains_pairing_before_requesting_a_challenge() -> None:
+    """Give the user time to enable password login before the challenge starts."""
     config_entry = _make_options_config_entry(api_key="device-key")
-    config_entry.runtime_data.private_device.request_login.return_value = (
-        LoginChallenge(uuid="challenge-1", type="button")
-    )
     flow, patcher = _make_options_flow(config_entry)
 
     try:
         result = asyncio.run(flow.async_step_init())
     finally:
         patcher.stop()
-        if flow._pair_task is not None:
-            flow._pair_task.cancel()
 
-    # "button" challenges go straight to the wait/progress step.
-    assert cast(dict[str, Any], result)["step_id"] == "pair_wait"
+    assert cast(dict[str, Any], result)["step_id"] == "pair"
+    config_entry.runtime_data.private_device.request_login.assert_not_awaited()
 
 
 def test_options_init_shows_menu_when_already_paired() -> None:
@@ -718,6 +711,17 @@ def test_options_init_shows_menu_when_already_paired() -> None:
     result_dict = cast(dict[str, Any], result)
     assert result_dict["type"] == "menu"
     assert set(result_dict["menu_options"]) == {"pair", "forget"}
+
+
+def test_options_repair_explains_pairing_when_already_paired() -> None:
+    entry = _make_options_config_entry(private_key="expired")
+    flow, patcher = _make_options_flow(entry)
+    try:
+        result = asyncio.run(flow.async_step_init({"pair": True}))
+    finally:
+        patcher.stop()
+    assert cast(dict[str, Any], result)["step_id"] == "pair"
+    entry.runtime_data.private_device.request_login.assert_not_awaited()
 
 
 def test_options_init_aborts_for_legacy_time_model() -> None:
@@ -788,7 +792,7 @@ def test_options_pair_routes_password_challenge() -> None:
     flow, patcher = _make_options_flow(config_entry)
 
     try:
-        result = asyncio.run(flow.async_step_pair())
+        result = asyncio.run(flow.async_step_pair({}))
     finally:
         patcher.stop()
 
@@ -808,7 +812,7 @@ def test_options_pair_routes_color_challenge() -> None:
     flow, patcher = _make_options_flow(config_entry)
 
     try:
-        result = asyncio.run(flow.async_step_pair())
+        result = asyncio.run(flow.async_step_pair({}))
     finally:
         patcher.stop()
 
@@ -843,7 +847,7 @@ def test_options_pair_aborts_on_connection_error() -> None:
     flow, patcher = _make_options_flow(config_entry)
 
     try:
-        result = asyncio.run(flow.async_step_pair())
+        result = asyncio.run(flow.async_step_pair({}))
     finally:
         patcher.stop()
 
@@ -870,6 +874,67 @@ def test_options_pair_password_submits_answer_and_waits() -> None:
     config_entry.runtime_data.private_device.answer_login.assert_awaited_once_with(
         "challenge-1", {"password": "device-pw"}
     )
+    assert cast(dict[str, Any], result)["step_id"] == "pair_wait"
+
+
+def test_options_password_pairing_completes_after_instructions() -> None:
+    """A password challenge completes and stores only the exchanged credentials."""
+    from lametric import LoginChallenge
+
+    entry = _make_options_config_entry(api_key="device-key")
+    entry.entry_id = "entry-1"
+    client = entry.runtime_data.private_device
+    client.request_login.return_value = LoginChallenge(
+        uuid="challenge-1", type="password"
+    )
+    client.login_state.return_value = "resolved"
+    client.finish_login.return_value = ("paired-key", "paired-password")
+    flow, patcher = _make_options_flow(entry)
+
+    async def run() -> None:
+        assert (await flow.async_step_init())["step_id"] == "pair"
+        assert (await flow.async_step_pair({}))["step_id"] == "pair_password"
+        assert (await flow.async_step_pair_password({"password": "device-pw"}))[
+            "step_id"
+        ] == "pair_wait"
+        assert flow._pair_task is not None
+        await flow._pair_task
+        assert (await flow.async_step_pair_wait())["step_id"] == "pair_finish"
+        assert (await flow.async_step_pair_finish())[
+            "type"
+        ] == FlowResultType.CREATE_ENTRY
+
+    try:
+        asyncio.run(run())
+    finally:
+        patcher.stop()
+
+    client.answer_login.assert_awaited_once_with(
+        "challenge-1", {"password": "device-pw"}
+    )
+    client.finish_login.assert_awaited_once_with("challenge-1")
+    saved = flow.hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert saved == {
+        "api_key": "device-key",
+        "private_key": "paired-key",
+        "private_password": "paired-password",
+    }
+
+
+def test_options_pair_still_supports_button_challenge() -> None:
+    from lametric import LoginChallenge
+
+    entry = _make_options_config_entry(api_key="device-key")
+    entry.runtime_data.private_device.request_login.return_value = LoginChallenge(
+        uuid="challenge-1", type="button"
+    )
+    flow, patcher = _make_options_flow(entry)
+    try:
+        result = asyncio.run(flow.async_step_pair({}))
+    finally:
+        patcher.stop()
+        if flow._pair_task is not None:
+            flow._pair_task.cancel()
     assert cast(dict[str, Any], result)["step_id"] == "pair_wait"
 
 
@@ -915,6 +980,22 @@ def test_options_pair_password_answer_aborts_on_api_error() -> None:
     result_dict = cast(dict[str, Any], result)
     assert result_dict["type"] == "abort"
     assert result_dict["reason"] == "cannot_connect"
+
+
+def test_options_pair_password_reports_rejected_credentials() -> None:
+    from lametric import LaMetricPrivateApiAuthError, LoginChallenge
+
+    entry = _make_options_config_entry(api_key="device-key")
+    entry.runtime_data.private_device.answer_login.side_effect = (
+        LaMetricPrivateApiAuthError("rejected", 401)
+    )
+    flow, patcher = _make_options_flow(entry)
+    flow._challenge = LoginChallenge(uuid="challenge-1", type="password")
+    try:
+        result = asyncio.run(flow.async_step_pair_password({"password": "wrong"}))
+    finally:
+        patcher.stop()
+    assert cast(dict[str, Any], result)["reason"] == "pair_failed"
 
 
 def test_options_pair_color_answer_aborts_on_api_error() -> None:
