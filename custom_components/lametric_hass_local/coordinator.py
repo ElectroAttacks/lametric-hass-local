@@ -186,6 +186,8 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
         if not stream_state_checked:
             await self._async_refresh_stream_state(device_state.model)
+        if self.streaming and self.data is None:
+            await self._async_stop_orphaned_stream(device_state.model)
         if self.streaming:
             return device_state
 
@@ -195,6 +197,22 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             await self.async_prefetch_sky_data()
 
         return device_state
+
+    async def _async_stop_orphaned_stream(self, model: DeviceModels) -> None:
+        """Stop a stream left over from before this setup.
+
+        After a restart no renderer of ours feeds the device any more, yet it
+        may still report receiving, which would pause every read, including
+        the one that fills the layout and mask cache.
+        """
+        try:
+            await self.device.stop_stream()
+        except (LaMetricApiError, TimeoutError, aiohttp.ClientError) as error:
+            LOGGER.debug(
+                "Could not stop the leftover stream of %s: %s", self.device.host, error
+            )
+            return
+        await self._async_refresh_stream_state(model)
 
     def _set_stream_state(self, state: StreamState | None) -> None:
         """Store the stream state and poll slowly for as long as it is receiving."""

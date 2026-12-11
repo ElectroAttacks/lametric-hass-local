@@ -1344,6 +1344,33 @@ def test_sky_poll_caches_layout_and_masks_before_a_stream(
     private.get_panel_masks.assert_awaited_once()
 
 
+def test_first_poll_stops_a_stream_left_over_from_before_the_restart(
+    device_state: DeviceState,
+) -> None:
+    from tests.test_sky_layout import _layout
+
+    sky_state = dc_replace(device_state, model=DeviceModels.SKY)
+    device = _FakeDevice(state=sky_state, apps={})
+    stopped = MagicMock(status="stopped")
+    device._stream_state = MagicMock(status="receiving")
+
+    async def stop_stream() -> None:
+        device._stream_state = stopped
+
+    device.stop_stream = AsyncMock(side_effect=stop_stream)  # type: ignore[attr-defined]
+    private = _FakePrivateDevice()
+    private.get_layout = AsyncMock(return_value=_layout())
+    private.get_panel_masks = AsyncMock(return_value=[])
+    coordinator = _make_coordinator(device, private)
+
+    asyncio.run(coordinator._async_update_data())
+
+    device.stop_stream.assert_awaited_once()  # type: ignore[attr-defined]
+    assert not coordinator.streaming
+    assert coordinator.sky_layout is not None
+    private.get_panel_masks.assert_awaited_once()
+
+
 def test_sky_poll_retries_the_prefetch_until_cached(
     device_state: DeviceState,
 ) -> None:
