@@ -151,11 +151,23 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         can prompt the user to re-enter credentials. Maps other API errors to
         UpdateFailed so the coordinator can retry on the next poll interval.
 
-        While the device receives a stream the poll is throttled and limited to
-        the device state and stream status; a failed read, as from a device busy
-        with frames, keeps the last data instead of failing the update.
+        While the device receives a stream, its HTTP API is busy with frames
+        and slow to answer; the poll is throttled and the device state itself
+        is paused, limited to only the stream status, which also detects when
+        the stream ends. A failed read, as from a device busy with frames,
+        keeps the last data instead of failing the update. Once the stream
+        ends, the device state is refreshed immediately instead of waiting
+        for the next poll.
         """
         started = monotonic()
+        stream_state_checked = False
+
+        if self.streaming and self.data is not None:
+            await self._async_refresh_stream_state(self.data.model)
+            stream_state_checked = True
+            if self.streaming:
+                return self.data
+
         try:
             device_state = await self._async_fetch_device_state()
         except UpdateFailed as error:
@@ -168,7 +180,9 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
                 return self.data
             raise
         LOGGER.debug("Polled %s in %.2f s", self.device.host, monotonic() - started)
-        await self._async_refresh_stream_state(device_state)
+
+        if not stream_state_checked:
+            await self._async_refresh_stream_state(device_state.model)
         if self.streaming:
             return device_state
 
@@ -491,13 +505,13 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
                 error,
             )
 
-    async def _async_refresh_stream_state(self, device_state: DeviceState) -> None:
+    async def _async_refresh_stream_state(self, model: DeviceModels) -> None:
         """Refresh SKY stream state without failing the primary coordinator poll.
 
         A failed read keeps a receiving state, because a busy streaming device
         may not answer, and clears any other state.
         """
-        if device_state.model != DeviceModels.SKY:
+        if model != DeviceModels.SKY:
             self._set_stream_state(None)
             return
 

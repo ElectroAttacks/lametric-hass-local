@@ -453,17 +453,18 @@ data:
                     <strong>Polling while the device streams</strong>
                     While the device reports the stream status <code>receiving</code>, its HTTP API is
                     busy with frames. The integration then polls only every 120&nbsp;seconds (instead of
-                    30) and limits each poll to the device state and the stream status, which also
-                    detects streams started outside Home Assistant and their end. A poll that fails
-                    meanwhile keeps the last known state instead of making entities unavailable. All
-                    other GET requests are blocked; layout and masks are served from cache, and uncached
-                    reads fail explicitly and require stopping the stream first. Load needed layout and
-                    mask data before starting. The stream status is also read right after
-                    <code>start_stream</code> and <code>stop_stream</code> or a render/send failure.
-                    A failed frame terminates the renderer instead of retrying. UDP cannot detect every
-                    frame rejected or lost at the device. Removing or reloading the integration stops
-                    its active stream.
+                    30) and limits each poll to the stream status alone, which also detects streams
+                    started outside Home Assistant and their end; the full device state is paused until
+                    the stream stops, then refreshed immediately. A poll that fails meanwhile keeps the
+                    last known state instead of making entities unavailable. All other GET requests are
+                    blocked; layout and masks are served from cache, and uncached reads fail explicitly
+                    and require stopping the stream first. Load needed layout and mask data before
+                    starting. The stream status is also read right after <code>start_stream</code> and
+                    <code>stop_stream</code> or a render/send failure. A failed frame terminates the
+                    renderer instead of retrying. UDP cannot detect every frame rejected or lost at the
+                    device. Removing or reloading the integration stops its active stream.
                 </div>
+
 
                 <h3>Example: renderer with live updates</h3>
                 <pre><code>service: lametric_hass_local.start_stream

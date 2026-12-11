@@ -15,8 +15,10 @@ from lametric.private_api import JSONValue
 
 _T = TypeVar("_T")
 
-# The only device reads a stream tolerates: device state and stream status.
-STREAM_SAFE_URIS = frozenset({"/api/v2/device", "/api/v2/device/stream"})
+# The only device read a stream tolerates: the stream status itself. The full
+# device state is paused while streaming - the device's HTTP API is busy with
+# frames and slow to answer it, which piles up request-timeout warnings.
+STREAM_SAFE_URIS = frozenset({"/api/v2/device/stream"})
 
 
 def require_idle(streaming: bool) -> None:
@@ -29,7 +31,7 @@ def require_idle(streaming: bool) -> None:
 
 @dataclass
 class StreamingDevice(LaMetricDevice):
-    """Allow only the status reads of a throttled poll during a local stream."""
+    """Allow only the stream status read of a throttled poll during a local stream."""
 
     is_streaming: Callable[[], bool] = lambda: False
 

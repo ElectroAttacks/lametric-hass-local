@@ -48,10 +48,13 @@ class _FakeDevice:
         self._state = state
         self._apps = {} if apps is None else apps
         self._stream_state = stream_state
+        self.state_calls = 0
+        self.stream_state_calls = 0
 
     @property
     def state(self):
         async def _coro() -> DeviceState:
+            self.state_calls += 1
             if isinstance(self._state, Exception):
                 raise self._state
             return self._state
@@ -70,6 +73,7 @@ class _FakeDevice:
     @property
     def stream_state(self):
         async def _coro() -> Any:
+            self.stream_state_calls += 1
             if isinstance(self._stream_state, Exception):
                 raise self._stream_state
             return self._stream_state
@@ -813,12 +817,17 @@ def test_poll_is_throttled_while_receiving_and_skips_slow_data(
     )
     private = cast(Any, coordinator.private_device)
     private.get_autoupdate = AsyncMock()
+    device = cast(Any, coordinator.device)
 
     assert asyncio.run(coordinator._async_update_data()) == sky_state
 
     assert coordinator.update_interval == STREAMING_UPDATE_INTERVAL
     assert coordinator.apps == {}
     private.get_autoupdate.assert_not_awaited()
+    # The device's HTTP API is busy with frames: only the stream status is
+    # polled, not the full device state.
+    assert device.state_calls == 0
+    assert device.stream_state_calls == 1
 
 
 def test_poll_resumes_the_normal_cadence_when_the_stream_stops(
@@ -826,11 +835,17 @@ def test_poll_resumes_the_normal_cadence_when_the_stream_stops(
 ) -> None:
     coordinator, _ = _streaming_coordinator(device_state, MagicMock(status="stopped"))
     assert coordinator.update_interval == STREAMING_UPDATE_INTERVAL
+    device = cast(Any, coordinator.device)
 
     asyncio.run(coordinator._async_update_data())
 
     assert not coordinator.streaming
     assert coordinator.update_interval == UPDATE_INTERVAL
+    # The stream just ended: the full device state is refreshed right away
+    # instead of waiting for the next poll, and the stream status is only
+    # read once in this cycle.
+    assert device.state_calls == 1
+    assert device.stream_state_calls == 1
 
 
 def test_failed_poll_while_streaming_keeps_the_data(device_state: DeviceState) -> None:
@@ -839,10 +854,14 @@ def test_failed_poll_while_streaming_keeps_the_data(device_state: DeviceState) -
         LaMetricConnectionError("busy"),
         state=LaMetricConnectionError("busy"),
     )
+    device = cast(Any, coordinator.device)
 
     assert asyncio.run(coordinator._async_update_data()) is sky_state
     assert coordinator.streaming
     assert coordinator._consecutive_connection_failures == 0
+    # The stream status read already failed, so the full device state - which
+    # would also fail - is never attempted.
+    assert device.state_calls == 0
 
 
 def test_failed_poll_while_streaming_needs_existing_data(
@@ -932,13 +951,13 @@ def test_layout_and_masks_are_served_stale_while_streaming(
 @pytest.mark.parametrize(
     ("uri", "allowed"),
     [
-        ("/api/v2/device", True),
+        ("/api/v2/device", False),
         ("/api/v2/device/stream", True),
         ("/api/v2/device/apps", False),
         ("/api/v2/device/notifications", False),
     ],
 )
-def test_device_client_only_allows_status_gets_during_streams(
+def test_device_client_only_allows_stream_status_gets_during_streams(
     uri: str, allowed: bool
 ) -> None:
     from lametric import LaMetricDevice
