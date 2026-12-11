@@ -1267,3 +1267,42 @@ def test_streaming_rejects_uncached_layout_and_masks(
         asyncio.run(coro)
     cast(AsyncMock, coordinator.private_device.get_layout).assert_not_awaited()
     cast(AsyncMock, coordinator.private_device.get_panel_masks).assert_not_awaited()
+
+
+def test_sky_poll_caches_layout_and_masks_before_a_stream(
+    device_state: DeviceState,
+) -> None:
+    from tests.test_sky_layout import _layout
+
+    private = _FakePrivateDevice()
+    private.get_layout = AsyncMock(return_value=_layout())
+    private.get_panel_masks = AsyncMock(return_value=[])
+    sky_state = dc_replace(device_state, model=DeviceModels.SKY)
+    coordinator = _make_coordinator(_FakeDevice(state=sky_state, apps={}), private)
+
+    asyncio.run(coordinator._async_update_data())
+    coordinator._set_stream_state(MagicMock(status="receiving"))
+
+    assert asyncio.run(coordinator.async_get_sky_masks()) == []
+    assert asyncio.run(coordinator.async_get_sky_layout()) is coordinator.sky_layout
+    private.get_layout.assert_awaited_once()
+    private.get_panel_masks.assert_awaited_once()
+
+
+def test_prefetch_ignores_failures_and_skips_streams(
+    device_state: DeviceState,
+) -> None:
+    private = _FakePrivateDevice()
+    private.get_layout = AsyncMock(side_effect=LaMetricApiError("down"))
+    private.get_panel_masks = AsyncMock(return_value=[])
+    coordinator = _make_coordinator(_FakeDevice(state=device_state), private)
+
+    asyncio.run(coordinator.async_prefetch_sky_data())
+
+    assert coordinator.sky_layout is None
+    private.get_panel_masks.assert_awaited_once()
+
+    coordinator._set_stream_state(MagicMock(status="receiving"))
+    private.get_layout.reset_mock()
+    asyncio.run(coordinator.async_prefetch_sky_data())
+    private.get_layout.assert_not_awaited()

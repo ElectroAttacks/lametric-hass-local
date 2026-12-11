@@ -70,6 +70,7 @@ def _build_sky_coordinator() -> MagicMock:
     coordinator.streaming = False
     coordinator.device.stop_stream = AsyncMock()
     coordinator.async_refresh_stream_state = AsyncMock()
+    coordinator.async_prefetch_sky_data = AsyncMock()
     coordinator.selected_mask_id = None
     coordinator.last_update_success = True
     coordinator.device.host = "192.168.1.100"

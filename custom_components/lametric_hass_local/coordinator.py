@@ -217,6 +217,27 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         else:
             self.async_update_listeners()
 
+    async def async_prefetch_sky_data(self) -> None:
+        """Cache the SKY layout and mask catalog while the device is idle.
+
+        The device cannot be read during a stream, so anything not cached by
+        then is unavailable until the stream ends. Failures only skip the warm-up.
+        """
+        if self.streaming:
+            return
+        for fetch in (self.async_get_sky_layout, self.async_get_sky_masks):
+            try:
+                await fetch()
+            except (
+                HomeAssistantError,
+                LaMetricApiError,
+                TimeoutError,
+                aiohttp.ClientError,
+            ) as error:
+                LOGGER.debug(
+                    "Could not prefetch SKY data from %s: %s", self.device.host, error
+                )
+
     async def async_get_sky_layout(self) -> SkyLayout:
         """Return a recent validated layout, fetching it on demand."""
         async with self._layout_lock:
@@ -607,3 +628,6 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
                 if animation.get("scroll_type")
             ],
         )
+
+        if device_state.model == DeviceModels.SKY:
+            await self.async_prefetch_sky_data()
