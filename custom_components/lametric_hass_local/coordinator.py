@@ -191,6 +191,8 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
 
         await self._async_refresh_apps_if_needed()
         await self._async_refresh_private_data_if_needed(device_state)
+        if device_state.model == DeviceModels.SKY and not self._sky_data_cached:
+            await self.async_prefetch_sky_data()
 
         return device_state
 
@@ -220,14 +222,19 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         else:
             self.async_update_listeners()
 
-    async def async_prefetch_sky_data(self) -> None:
+    @property
+    def _sky_data_cached(self) -> bool:
+        return self.sky_layout is not None and self._last_mask_refresh is not None
+
+    async def async_prefetch_sky_data(self) -> bool:
         """Cache the SKY layout and mask catalog while the device is idle.
 
         The device cannot be read during a stream, so anything not cached by
-        then is unavailable until the stream ends. Failures only skip the warm-up.
+        then is unavailable until the stream ends. Failures only skip the
+        warm-up; the poll retries it. Returns whether both are cached.
         """
         if self.streaming:
-            return
+            return self._sky_data_cached
         for fetch in (self.async_get_sky_layout, self.async_get_sky_masks):
             try:
                 await fetch()
@@ -240,6 +247,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
                 LOGGER.debug(
                     "Could not prefetch SKY data from %s: %s", self.device.host, error
                 )
+        return self._sky_data_cached
 
     async def async_get_sky_layout(self) -> SkyLayout:
         """Return a recent validated layout, fetching it on demand."""
@@ -641,6 +649,3 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
                 if animation.get("scroll_type")
             ],
         )
-
-        if device_state.model == DeviceModels.SKY:
-            await self.async_prefetch_sky_data()

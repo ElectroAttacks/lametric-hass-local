@@ -503,7 +503,12 @@ class LaMetricLightEntity(LaMetricEntity, LightEntity):
             await self.coordinator.async_refresh_stream_state()
         if self.coordinator.stream_state is None:
             raise ServiceValidationError("Stream canvas information is unavailable")
-        await self.coordinator.async_prefetch_sky_data()
+        if not await self.coordinator.async_prefetch_sky_data():
+            LOGGER.warning(
+                "Could not load the SKY layout and masks of %s before streaming; "
+                "they stay unavailable until the stream ends",
+                self.coordinator.device.host,
+            )
         prepared = None
         if renderer is not None:
             prepared = await self._async_prepare_renderer(config.render_mode, renderer)
