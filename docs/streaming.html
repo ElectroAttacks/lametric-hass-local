@@ -416,8 +416,8 @@ data:
                         <tr>
                             <td><code>fps</code></td>
                             <td>integer</td>
-                            <td>Target frame rate, 1&#8211;30, default 30. Frames are dropped, not delayed, if the
-                                system cannot keep up.</td>
+                            <td>Target frame rate, 1&#8211;30, default 30. Every frame is sent, one per period; none is
+                                skipped.</td>
                         </tr>
                         <tr>
                             <td><code>clock</code>, <code>clock_color</code>, <code>mask</code></td>

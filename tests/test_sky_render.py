@@ -203,7 +203,7 @@ def test_renderer_resolves_once_and_sends_complete_packets_at_the_rate() -> None
     assert len(sent[0]) == LMSP_HEADER.size + 36
 
 
-def test_renderer_drops_frames_instead_of_drifting_when_slow() -> None:
+def test_renderer_sends_one_frame_per_period_without_catching_up() -> None:
     sent: list[bytes] = []
 
     async def run() -> None:

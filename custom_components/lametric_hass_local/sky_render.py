@@ -225,7 +225,7 @@ class FadingPixelsLayer:
 
 
 class SkyRenderer:
-    """Send frames of one effect over UDP with a fixed deadline-based cadence."""
+    """Send frames of one effect over UDP at a fixed rate."""
 
     def __init__(
         self,
@@ -459,18 +459,22 @@ class SkyRenderer:
             self._socket = None
 
     def _run(self, sock: socket.socket) -> None:
-        """Send frames on a dedicated thread, immune to HA loop stalls."""
-        deadline = monotonic()
+        """Send one frame per period on a dedicated thread, immune to HA loop stalls.
+
+        Every frame is rendered and sent; none is skipped and none is sent early
+        to make up for a slow one.
+        """
         window_start, window_frames = monotonic(), 0
         last_sent = monotonic()
         try:
             while True:
-                frame = self.render(monotonic())
+                began = monotonic()
+                frame = self.render(began)
                 sock.send(self._header + frame)
                 now = monotonic()
 
                 # Read once: fps can change mid-iteration via the setter, and
-                # the gap check, window stats and deadline must agree on it.
+                # the gap check, window stats and sleep must agree on it.
                 fps = self.fps
                 expected_period = 1 / fps
                 gap = now - last_sent
@@ -497,13 +501,7 @@ class SkyRenderer:
                             fps,
                         )
                     window_start, window_frames = now, 0
-                deadline += 1 / fps
-                delay = deadline - monotonic()
-                if delay < 0:
-                    # Behind schedule: drop frames instead of drifting further.
-                    deadline = monotonic()
-                    delay = 0
-                if self._stop_event.wait(delay):
+                if self._stop_event.wait(max(expected_period - (now - began), 0)):
                     return
         except Exception:
             LOGGER.exception("The SKY renderer stopped unexpectedly")
