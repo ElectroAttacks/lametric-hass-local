@@ -49,13 +49,14 @@ class StreamingPrivateDevice(LaMetricPrivateDevice):
     paired_key: str | None = field(default=None, repr=False)
     paired_password: str = field(default="", repr=False)
     on_auth_failed: Callable[[], None] | None = field(default=None, repr=False)
+    on_auth_ok: Callable[[], None] | None = field(default=None, repr=False)
 
     async def async_with_credentials(
         self, operation: Callable[[LaMetricPrivateDevice], Awaitable[_T]]
     ) -> _T:
         """Retry authentication failures with the separately paired credentials."""
         try:
-            return await operation(self)
+            result = await operation(self)
         except LaMetricPrivateApiError as error:
             if error.status not in (401, 403):
                 raise
@@ -68,16 +69,22 @@ class StreamingPrivateDevice(LaMetricPrivateDevice):
                     session=self.session,
                 )
                 try:
-                    return await operation(paired)
+                    result = await operation(paired)
                 except LaMetricPrivateApiError as paired_error:
                     if paired_error.status not in (401, 403):
                         raise
                     if self.on_auth_failed is not None:
                         self.on_auth_failed()
                     raise
+                if self.on_auth_ok is not None:
+                    self.on_auth_ok()
+                return result
             if self.on_auth_failed is not None:
                 self.on_auth_failed()
             raise
+        if self.on_auth_ok is not None:
+            self.on_auth_ok()
+        return result
 
     async def _request(
         self,

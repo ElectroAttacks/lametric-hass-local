@@ -27,6 +27,7 @@ from custom_components.lametric_hass_local.const import (
     APPS_REFRESH_INTERVAL,
     HOST_UNREACHABLE_ISSUE_THRESHOLD,
     PRIVATE_API_REFRESH_INTERVAL,
+    PRIVATE_AUTH_ISSUE_THRESHOLD,
     STREAMING_UPDATE_INTERVAL,
     UPDATE_INTERVAL,
 )
@@ -1053,6 +1054,31 @@ def test_private_client_offers_pairing_when_credentials_are_rejected(
     failed.assert_called_once()
 
 
+@pytest.mark.parametrize("paired_key", [None, "paired-key"])
+def test_private_client_reports_accepted_credentials(paired_key: str | None) -> None:
+    rejected = MagicMock(status=403)
+    accepted = MagicMock(status=200)
+    accepted.text = AsyncMock(return_value="{}")
+    session = MagicMock()
+    session.request = AsyncMock(
+        side_effect=[rejected, accepted] if paired_key else [accepted]
+    )
+    ok, failed = MagicMock(), MagicMock()
+    private = StreamingPrivateDevice(
+        host="192.0.2.1",
+        key="device-key",
+        paired_key=paired_key,
+        session=session,
+        on_auth_failed=failed,
+        on_auth_ok=ok,
+    )
+
+    asyncio.run(private.get_layout())
+
+    ok.assert_called_once()
+    failed.assert_not_called()
+
+
 def test_private_client_allows_login_challenge_reads_during_streams() -> None:
     from lametric import LaMetricPrivateDevice
 
@@ -1152,14 +1178,43 @@ def test_private_client_download_retries_with_paired_credentials() -> None:
     ]
 
 
-def test_private_auth_failure_raises_repair(device_state: DeviceState) -> None:
+def test_private_auth_failure_raises_repair_after_repeated_rejections(
+    device_state: DeviceState,
+) -> None:
     coordinator = _make_coordinator(_FakeDevice(state=device_state))
     with patch.object(coordinator, "_async_set_issue") as issue:
+        for _ in range(PRIVATE_AUTH_ISSUE_THRESHOLD - 1):
+            coordinator._async_private_auth_failed()
+        issue.assert_not_called()
+        assert coordinator.private_auth_failed is False
+
         coordinator._async_private_auth_failed()
     assert coordinator.private_auth_failed is True
     issue.assert_called_once_with(
         "private_api_not_paired", translation_key="private_api_not_paired"
     )
+
+
+def test_private_auth_success_resets_failures_and_clears_repair(
+    device_state: DeviceState,
+) -> None:
+    coordinator = _make_coordinator(_FakeDevice(state=device_state))
+    with (
+        patch.object(coordinator, "_async_set_issue"),
+        patch.object(coordinator, "_async_delete_issue") as delete,
+    ):
+        coordinator._async_private_auth_failed()
+        coordinator._async_private_auth_ok()
+        for _ in range(PRIVATE_AUTH_ISSUE_THRESHOLD - 1):
+            coordinator._async_private_auth_failed()
+        assert coordinator.private_auth_failed is False
+        delete.assert_not_called()
+
+        coordinator._async_private_auth_failed()
+        assert coordinator.private_auth_failed is True
+        coordinator._async_private_auth_ok()
+    assert coordinator.private_auth_failed is False
+    delete.assert_called_once_with("private_api_not_paired")
 
 
 def test_private_client_keeps_credentials_separate_for_concurrent_requests() -> None:

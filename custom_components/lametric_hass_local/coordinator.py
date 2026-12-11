@@ -43,6 +43,7 @@ from .const import (
     ISSUE_PRIVATE_API_NOT_PAIRED,
     LOGGER,
     PRIVATE_API_REFRESH_INTERVAL,
+    PRIVATE_AUTH_ISSUE_THRESHOLD,
     STREAM_MASK_NONE,
     STREAM_STATUS_RECEIVING,
     STREAMING_UPDATE_INTERVAL,
@@ -100,6 +101,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             is_streaming=lambda: self.streaming,
         )
         self.private_auth_failed = False
+        self._private_auth_failures = 0
         self.private_device = LaMetricPrivateDevice(
             host=config_entry.data[CONF_HOST],
             key=config_entry.data[CONF_API_KEY],
@@ -108,6 +110,7 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
             session=async_get_clientsession(hass),
             is_streaming=lambda: self.streaming,
             on_auth_failed=self._async_private_auth_failed,
+            on_auth_ok=self._async_private_auth_ok,
         )
         self.stream_state = None
         self.apps = {}
@@ -484,14 +487,24 @@ class LaMetricCoordinator(DataUpdateCoordinator[DeviceState]):
         )
 
     def _async_private_auth_failed(self) -> None:
-        """Offer pairing again when neither set of credentials is accepted."""
+        """Offer pairing once neither set of credentials was accepted repeatedly."""
         state = getattr(self, "data", None)
         if state is not None and state.model == DeviceModels.LEGACY_TIME:
+            return
+        self._private_auth_failures += 1
+        if self._private_auth_failures < PRIVATE_AUTH_ISSUE_THRESHOLD:
             return
         self.private_auth_failed = True
         self._async_set_issue(
             ISSUE_PRIVATE_API_NOT_PAIRED, translation_key="private_api_not_paired"
         )
+
+    def _async_private_auth_ok(self) -> None:
+        """Drop the pairing offer once the device accepts the credentials again."""
+        self._private_auth_failures = 0
+        if self.private_auth_failed:
+            self.private_auth_failed = False
+            self._async_delete_issue(ISSUE_PRIVATE_API_NOT_PAIRED)
 
     def _async_delete_issue(self, issue_type: str) -> None:
         """Delete a repair issue for this config entry, if it exists."""

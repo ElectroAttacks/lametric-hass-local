@@ -46,6 +46,10 @@ PRIVATE_API_LOGIN_POLL_INTERVAL = timedelta(seconds=1)
 # raised, to avoid flagging brief network blips as a configuration problem.
 HOST_UNREACHABLE_ISSUE_THRESHOLD: Final = 5
 
+# Consecutive private API requests rejected with 401/403 before the "not paired"
+# repair issue is raised, as a busy device may reject single requests.
+PRIVATE_AUTH_ISSUE_THRESHOLD: Final = 3
+
 
 LOGGER = logging.getLogger(__package__)
 
