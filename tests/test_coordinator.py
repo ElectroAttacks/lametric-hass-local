@@ -966,14 +966,14 @@ def test_device_client_only_allows_stream_status_gets_during_streams(
     device = StreamingDevice(host="192.0.2.1", api_key="key", is_streaming=lambda: True)
 
     with patch.object(
-        LaMetricDevice, "_request", new_callable=AsyncMock, return_value={}
+        LaMetricDevice, "_handle_api_request", new_callable=AsyncMock, return_value={}
     ) as request:
         if allowed:
-            asyncio.run(device._request(uri, "GET", None))
+            asyncio.run(device._handle_api_request(uri, "GET", None))
             request.assert_awaited_once()
         else:
             with pytest.raises(HomeAssistantError, match="stop the stream"):
-                asyncio.run(device._request(uri, "GET", None))
+                asyncio.run(device._handle_api_request(uri, "GET", None))
             request.assert_not_awaited()
 
 

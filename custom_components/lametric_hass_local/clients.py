@@ -35,10 +35,15 @@ class StreamingDevice(LaMetricDevice):
 
     is_streaming: Callable[[], bool] = lambda: False
 
-    async def _request(self, uri: str, method: str, data: dict[str, Any] | None) -> Any:
+    async def _handle_api_request(
+        self,
+        uri: str,
+        method: str = hdrs.METH_GET,
+        data: dict[str, Any] | None = None,
+    ) -> Any:
         if method == hdrs.METH_GET and uri not in STREAM_SAFE_URIS:
             require_idle(self.is_streaming())
-        return await super()._request(uri, method, data)
+        return await super()._handle_api_request(uri, method, data)
 
 
 @dataclass
